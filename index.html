@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ARS</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside class="side">
+        <header>
+          <h1>ARS</h1>
+          <button id="settings-btn" title="Settings" aria-label="Settings">⚙</button>
+        </header>
+        <div id="log" class="log" aria-live="polite"></div>
+        <div class="controls">
+          <div class="row">
+            <select id="mode" aria-label="Mode">
+              <option value="teach">Teach me</option>
+              <option value="ideas">Help me with ideas</option>
+            </select>
+            <label class="check"><input type="checkbox" id="use-screen" checked /> look at my screen</label>
+          </div>
+          <form id="ask-form" class="row">
+            <input id="ask" type="text" placeholder="Ask anything, or hold the mic…" autocomplete="off" />
+            <button type="button" id="mic" title="Talk (Ctrl+Alt+Space)" aria-label="Talk">🎙</button>
+            <button type="submit" id="send">Ask</button>
+          </form>
+          <div class="hint">Ctrl+Alt+Space to talk · Esc to stop</div>
+        </div>
+      </aside>
+      <main class="stage">
+        <div id="empty" class="empty">Ask me something. I'll explain it out loud and draw it here.</div>
+        <div id="lesson" class="lesson" hidden>
+          <div class="lesson-head">
+            <h2 id="lesson-title"></h2>
+            <div class="transport">
+              <button id="prev" aria-label="Previous step">⏮</button>
+              <button id="play" aria-label="Play or pause">⏯</button>
+              <button id="next" aria-label="Next step">⏭</button>
+              <span id="step-count"></span>
+            </div>
+          </div>
+          <div class="panes">
+            <div id="shot-pane" class="shot-pane" hidden>
+              <div class="shot-wrap"><img id="shot" alt="Your screen when you asked" /><div id="shot-overlay"></div></div>
+            </div>
+            <iframe id="visual" class="visual" sandbox="" title="Visual explanation"></iframe>
+          </div>
+          <p id="caption" class="caption"></p>
+        </div>
+      </main>
+    </div>
+    <dialog id="settings">
+      <form method="dialog">
+        <h3>Settings</h3>
+        <label>Anthropic API key
+          <input id="api-key" type="password" placeholder="sk-ant-…" autocomplete="off" />
+        </label>
+        <label>Model
+          <input id="model" type="text" />
+        </label>
+        <label>Voice speed <input id="rate" type="range" min="0.7" max="1.5" step="0.05" /></label>
+        <p class="note">The key is stored only in this app's local storage on this PC.</p>
+        <menu><button value="cancel">Cancel</button><button id="save-settings" value="default">Save</button></menu>
+      </form>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
