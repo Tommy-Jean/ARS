@@ -44,3 +44,11 @@ CI builds the Windows installer on every push: **Actions → Build (Windows) →
 - Responses arrive whole, then play. Plan: stream steps so the first one speaks sooner.
 - Not yet tested on a real Windows machine. The Rust side is verified by CI only.
 - Planned: a transparent overlay for annotations drawn directly on the screen, memory, saved lessons.
+
+## Security: no file or drive access
+
+ARS has no file, shell or dialog plugins and no filesystem code, so it cannot read or write any drive.
+It also blocks file drag-and-drop, blocks webview navigation to anything but its own UI (including
+`file:///D:/…`), and its CSP only allows network calls to `api.anthropic.com`. Screen capture is the
+primary display only. `npm run check:no-fs` enforces this in CI. Note this is a property of the app's code,
+not an operating-system sandbox: for a hard guarantee, run it under a Windows account or sandbox without access to other drives.
