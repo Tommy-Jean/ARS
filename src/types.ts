@@ -23,7 +23,6 @@ export interface Lesson {
 export type Mode = "teach" | "ideas";
 
 export interface Settings {
-  apiKey: string;
   model: string;
   rate: number;
 }

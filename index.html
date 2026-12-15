@@ -58,11 +58,13 @@
         <label>Anthropic API key
           <input id="api-key" type="password" placeholder="sk-ant-…" autocomplete="off" />
         </label>
+        <p id="key-status" class="note"></p>
+        <button type="button" id="remove-key" hidden>Remove saved key</button>
         <label>Model
           <input id="model" type="text" />
         </label>
         <label>Voice speed <input id="rate" type="range" min="0.7" max="1.5" step="0.05" /></label>
-        <p class="note">The key is stored only in this app's local storage on this PC.</p>
+        <p class="note">The key is kept in Windows Credential Manager for your Windows account. ARS never shows it again once saved.</p>
         <menu><button value="cancel">Cancel</button><button id="save-settings" value="default">Save</button></menu>
       </form>
     </dialog>
