@@ -63,10 +63,14 @@ pub fn run() {
         )
         .setup(|app| {
             // Ctrl+Alt+Space toggles listening, even when ARS isn't focused.
-            app.global_shortcut().register(Shortcut::new(
+            // Another app may already own it (e.g. a quick-entry hotkey). That must not
+            // stop ARS from starting: run without the global hotkey instead.
+            if let Err(e) = app.global_shortcut().register(Shortcut::new(
                 Some(Modifiers::CONTROL | Modifiers::ALT),
                 Code::Space,
-            ))?;
+            )) {
+                eprintln!("ARS: couldn't register Ctrl+Alt+Space ({e}); global hotkey disabled.");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![capture_screen])
