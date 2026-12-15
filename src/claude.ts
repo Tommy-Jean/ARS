@@ -1,3 +1,4 @@
+import { askClaude } from "./keystore";
 import { parseLesson } from "./sanitize";
 import type { Lesson, Mode, Settings } from "./types";
 
@@ -103,30 +104,32 @@ export function buildRequest(a: AskArgs) {
   };
 }
 
-export async function ask(a: AskArgs): Promise<Lesson> {
-  if (!a.settings.apiKey) throw new Error("Add your Anthropic API key in Settings first.");
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    signal: a.signal,
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": a.settings.apiKey,
-      "anthropic-version": "2023-06-01",
-      // Needed because v0 calls the API straight from the app's webview.
-      "anthropic-dangerous-direct-browser-access": "true",
-    },
-    body: JSON.stringify(buildRequest(a)),
+function abortError(): Error {
+  return new DOMException("The request was cancelled.", "AbortError");
+}
+
+/** Reject as soon as `signal` fires, even though the request itself can't be cancelled. */
+function raceAbort<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return p;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
   });
-  if (!res.ok) {
-    let detail = "";
-    try {
-      detail = (await res.json())?.error?.message ?? "";
-    } catch {
-      /* ignore */
-    }
-    throw new Error(`Claude API error ${res.status}${detail ? `: ${detail}` : ""}`);
-  }
-  const data = await res.json();
+}
+
+/**
+ * Ask Claude for a lesson. The request goes to the desktop shell, which adds the
+ * API key (kept in Windows Credential Manager) and makes the call.
+ * `send` is injectable for tests.
+ */
+export async function ask(
+  a: AskArgs,
+  send: (body: unknown) => Promise<string> = askClaude,
+): Promise<Lesson> {
+  if (a.signal?.aborted) throw abortError();
+  const text = await raceAbort(send(buildRequest(a)), a.signal);
+  const data = JSON.parse(text);
   const block = (data.content ?? []).find(
     (b: { type: string; name?: string }) => b.type === "tool_use" && b.name === "present",
   );

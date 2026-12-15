@@ -36,7 +36,7 @@ describe("buildRequest", () => {
       mode: "teach",
       history: [],
       screenshot: { mediaType: "image/jpeg", data: "AAAA" },
-      settings: { apiKey: "k", model: "", rate: 1 },
+      settings: { model: "", rate: 1 },
     });
     expect(r.tool_choice).toEqual({ type: "tool", name: "present" });
     const last = r.messages[r.messages.length - 1].content as { type: string }[];

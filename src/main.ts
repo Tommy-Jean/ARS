@@ -1,7 +1,8 @@
 import { ask, type Turn } from "./claude";
 import { captureScreen, type Shot } from "./capture";
 import { Player } from "./player";
-import { loadSettings, saveSettings } from "./settings";
+import { clearApiKey, hasApiKey, setApiKey } from "./keystore";
+import { loadSettings, migrateLegacyKey, saveSettings } from "./settings";
 import type { Mode, Step } from "./types";
 import { listen, sttSupported, stopSpeaking } from "./voice";
 
@@ -181,25 +182,81 @@ $("next").addEventListener("click", () => player.next());
 $("play").addEventListener("click", () => player.togglePause());
 
 // --- settings ---------------------------------------------------------------
+const keyInput = $<HTMLInputElement>("api-key");
+const keyStatus = $("key-status");
+const removeKeyBtn = $<HTMLButtonElement>("remove-key");
+let keySaved = false;
+
+function renderKeyState(): void {
+  keyStatus.textContent = keySaved
+    ? "A key is saved in Windows Credential Manager. Type a new one to replace it."
+    : "No key saved yet.";
+  keyInput.placeholder = keySaved ? "saved - type to replace" : "sk-ant-…";
+  removeKeyBtn.hidden = !keySaved;
+}
+
+async function refreshKeyState(): Promise<void> {
+  try {
+    keySaved = await hasApiKey();
+  } catch {
+    keySaved = false;
+  }
+  renderKeyState();
+}
+
 $("settings-btn").addEventListener("click", () => {
-  $<HTMLInputElement>("api-key").value = settings.apiKey;
+  keyInput.value = ""; // the key is never shown or read back
   $<HTMLInputElement>("model").value = settings.model;
   $<HTMLInputElement>("rate").value = String(settings.rate);
+  renderKeyState();
   dialog.showModal();
 });
-$("save-settings").addEventListener("click", () => {
+dialog.addEventListener("close", () => (keyInput.value = ""));
+
+removeKeyBtn.addEventListener("click", async () => {
+  try {
+    await clearApiKey();
+    keySaved = false;
+    renderKeyState();
+  } catch (e) {
+    keyStatus.textContent = (e as Error).message;
+  }
+});
+
+$("save-settings").addEventListener("click", async (e) => {
+  e.preventDefault(); // stay open until the key is saved, so errors can be shown
+  const newKey = keyInput.value.trim();
+  if (newKey) {
+    try {
+      await setApiKey(newKey);
+      keySaved = true;
+    } catch (err) {
+      keyStatus.textContent = (err as Error).message;
+      return;
+    }
+  }
   settings = {
-    apiKey: $<HTMLInputElement>("api-key").value.trim(),
     model: $<HTMLInputElement>("model").value.trim() || settings.model,
     rate: Number($<HTMLInputElement>("rate").value) || 1,
   };
   saveSettings(settings);
   player.rate = settings.rate;
+  dialog.close();
 });
 
-addLog(
-  "sys",
-  settings.apiKey
-    ? "Ready. Ask me something."
-    : "Welcome to ARS. Click ⚙ and add your Anthropic API key to begin.",
-);
+void (async () => {
+  try {
+    if (await migrateLegacyKey(localStorage, setApiKey)) {
+      addLog("sys", "Moved your API key into Windows Credential Manager and removed it from app storage.");
+    }
+  } catch {
+    /* not running in the desktop app: nothing to migrate */
+  }
+  await refreshKeyState();
+  addLog(
+    "sys",
+    keySaved
+      ? "Ready. Ask me something."
+      : "Welcome to ARS. Click ⚙ and add your Anthropic API key to begin.",
+  );
+})();
