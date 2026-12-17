@@ -1,0 +1,46 @@
+import { describe, expect, it } from "vitest";
+import { buildRequest, DEEP_MODEL, FAST_MODEL, DEEPER_PROMPT } from "../src/prompt";
+
+const settings = { fastModel: FAST_MODEL, deepModel: DEEP_MODEL, rate: 1, mode: "teach" as const };
+
+describe("buildRequest", () => {
+  it("fast answers use Haiku 5.5 with thinking off and low effort", () => {
+    const r = buildRequest({ question: "what is a mutex", history: [], settings, deep: false });
+    expect(FAST_MODEL).toBe("claude-haiku-5-5");
+    expect(r.model).toBe("claude-haiku-5-5");
+    expect(r.thinking).toEqual({ type: "disabled" });
+    expect(r.output_config).toEqual({ effort: "low" });
+    expect(r.max_tokens).toBeLessThanOrEqual(4000);
+    expect(r).not.toHaveProperty("tools");
+    expect(r.messages.at(-1)).toEqual({ role: "user", content: "what is a mutex" });
+  });
+
+  it("deep answers use Sonnet 5.5 with adaptive thinking (no thinking field) and high effort", () => {
+    const r = buildRequest({ question: DEEPER_PROMPT, history: [], settings, deep: true });
+    expect(DEEP_MODEL).toBe("claude-sonnet-5-5");
+    expect(r.model).toBe("claude-sonnet-5-5");
+    expect(r).not.toHaveProperty("thinking");
+    expect(r.output_config).toEqual({ effort: "high" });
+    expect(r.max_tokens).toBeGreaterThanOrEqual(8000);
+  });
+
+  it("only sends thinking:disabled to Haiku models", () => {
+    const r = buildRequest({ question: "q", history: [], settings: { ...settings, fastModel: "claude-sonnet-5-5" }, deep: false });
+    expect(r).not.toHaveProperty("thinking");
+  });
+
+  it("system prompt teaches the line protocol and the board size", () => {
+    const r = buildRequest({ question: "q", history: [], settings, deep: false });
+    for (const s of ["TITLE", "SAY", "DRAW", "1000", "600", "Screen frames"]) expect(r.system).toContain(s);
+    const ideas = buildRequest({ question: "q", history: [], settings: { ...settings, mode: "ideas" }, deep: false });
+    expect(ideas.system).not.toEqual(r.system);
+  });
+
+  it("keeps recent history in order, alternating roles", () => {
+    const history = Array.from({ length: 20 }, (_, i) => ({ role: (i % 2 ? "assistant" : "user") as "user" | "assistant", text: `t${i}` }));
+    const r = buildRequest({ question: "now", history, settings, deep: false });
+    expect(r.messages.length).toBeLessThanOrEqual(9);
+    expect(r.messages[0].role).toBe("user");
+    expect(r.messages.at(-2)).toEqual({ role: "assistant", content: "t19" });
+  });
+});

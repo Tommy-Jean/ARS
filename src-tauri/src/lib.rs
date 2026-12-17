@@ -1,19 +1,30 @@
 mod ask;
 mod secret;
+mod sse;
+mod watch;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use image::{imageops::FilterType, DynamicImage, ImageEncoder};
-use tauri::Emitter;
-use tauri::State;
+use serde::Serialize;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 type Store = Box<dyn secret::SecretStore>;
 
-const MAX_EDGE: u32 = 1568;
+/// Frames are small on purpose: big enough to read a screen, small enough to stay fast.
+const FRAME_EDGE: u32 = 1280;
+const FRAME_QUALITY: u8 = 70;
+const FRAME_EVERY: Duration = Duration::from_millis(1000);
+const BAR_WIDTH: f64 = 640.0;
 
-/// Capture the primary monitor, downscale to what the model can use, return base64 JPEG.
-#[tauri::command]
-fn capture_screen() -> Result<String, String> {
+/// Capture the primary display as a downscaled JPEG. ARS's own windows are excluded
+/// from capture (contentProtected), so it never sees itself.
+fn grab_jpeg(max_edge: u32, quality: u8) -> Result<Vec<u8>, String> {
     let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
     // Primary display only: never sweep up other screens.
     let monitor = monitors
@@ -24,8 +35,8 @@ fn capture_screen() -> Result<String, String> {
     let rgba = monitor.capture_image().map_err(|e| e.to_string())?;
     let mut img = DynamicImage::ImageRgba8(rgba);
     let longest = img.width().max(img.height());
-    if longest > MAX_EDGE {
-        let scale = MAX_EDGE as f32 / longest as f32;
+    if longest > max_edge {
+        let scale = max_edge as f32 / longest as f32;
         img = img.resize(
             (img.width() as f32 * scale) as u32,
             (img.height() as f32 * scale) as u32,
@@ -34,11 +45,76 @@ fn capture_screen() -> Result<String, String> {
     }
     let rgb = img.to_rgb8();
     let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80)
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
         .write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
         .map_err(|e| e.to_string())?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(jpeg))
+    Ok(jpeg)
 }
+
+// --- screen watching ----------------------------------------------------------
+
+struct Watch {
+    on: Arc<AtomicBool>,
+    ring: Arc<Mutex<watch::FrameRing>>,
+    epoch: Instant,
+}
+
+impl Watch {
+    fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+}
+
+/// Start watching the primary display: one frame per second into a small in-memory buffer.
+#[tauri::command]
+fn start_watch(app: AppHandle, w: State<Watch>) -> Result<(), String> {
+    if w.on.swap(true, Ordering::SeqCst) {
+        return Ok(()); // already watching
+    }
+    w.ring.lock().map_err(|_| "watch buffer unavailable")?.clear();
+    let (on, ring, epoch) = (w.on.clone(), w.ring.clone(), w.epoch);
+    std::thread::spawn(move || {
+        let mut failures = 0;
+        while on.load(Ordering::SeqCst) {
+            let started = Instant::now();
+            match grab_jpeg(FRAME_EDGE, FRAME_QUALITY) {
+                Ok(jpeg) => {
+                    failures = 0;
+                    let frame = watch::Frame {
+                        at_ms: epoch.elapsed().as_millis() as u64,
+                        jpeg_b64: base64::engine::general_purpose::STANDARD.encode(jpeg),
+                    };
+                    if let Ok(mut r) = ring.lock() {
+                        r.push(frame);
+                    }
+                }
+                Err(e) => {
+                    failures += 1;
+                    if failures == 3 {
+                        on.store(false, Ordering::SeqCst);
+                        let _ = app.emit("ars-watch", format!("Screen watching stopped: {e}"));
+                        break;
+                    }
+                }
+            }
+            if let Some(rest) = FRAME_EVERY.checked_sub(started.elapsed()) {
+                std::thread::sleep(rest);
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Stop watching and forget every frame.
+#[tauri::command]
+fn stop_watch(w: State<Watch>) {
+    w.on.store(false, Ordering::SeqCst);
+    if let Ok(mut r) = w.ring.lock() {
+        r.clear();
+    }
+}
+
+// --- API key ------------------------------------------------------------------
 
 /// Is a key saved? The key itself is never returned to the webview.
 #[tauri::command]
@@ -57,15 +133,114 @@ fn clear_api_key(store: State<Store>) -> Result<(), String> {
     store.inner().delete()
 }
 
-/// Send a Messages API request body to Claude using the stored key.
-/// Returns the raw JSON response text. The URL and key are fixed in Rust.
+// --- asking -------------------------------------------------------------------
+
+/// Bumped by every new question and by cancel: a stream stops once it isn't the latest.
+struct AskGen(Arc<AtomicU64>);
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+enum AskEvent {
+    Text { s: String },
+    Thinking,
+    Done,
+}
+
+/// Stream an answer from Claude using the stored key. With `frames`, the recent screen
+/// frames are attached to the question here in Rust; they never pass through the webview.
 #[tauri::command]
-async fn ask_claude(store: State<'_, Store>, body: serde_json::Value) -> Result<String, String> {
+async fn ask_stream(
+    store: State<'_, Store>,
+    w: State<'_, Watch>,
+    gen: State<'_, AskGen>,
+    mut body: serde_json::Value,
+    frames: bool,
+    on_event: Channel<AskEvent>,
+) -> Result<(), String> {
+    let counter = gen.0.clone();
+    let mine = counter.fetch_add(1, Ordering::SeqCst) + 1;
     let key = store
         .inner()
         .get()?
         .ok_or_else(|| "Add your Anthropic API key in Settings first.".to_string())?;
-    ask::call(&key, &body).await
+    if frames {
+        let picked = w.ring.lock().map_err(|_| "watch buffer unavailable")?.select(w.now_ms());
+        watch::attach_frames(&mut body, &picked)?;
+    }
+    let mut thinking_sent = false;
+    ask::stream(
+        &key,
+        &body,
+        || counter.load(Ordering::SeqCst) != mine,
+        |d| {
+            let _ = match d {
+                sse::Delta::Text(s) => on_event.send(AskEvent::Text { s }),
+                sse::Delta::Thinking if !thinking_sent => {
+                    thinking_sent = true;
+                    on_event.send(AskEvent::Thinking)
+                }
+                sse::Delta::Stop => on_event.send(AskEvent::Done),
+                _ => Ok(()),
+            };
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+fn cancel_ask(gen: State<AskGen>) {
+    gen.0.fetch_add(1, Ordering::SeqCst);
+}
+
+// --- windows ------------------------------------------------------------------
+
+/// Show the drawing board (top right of the primary display) without stealing focus.
+#[tauri::command]
+fn show_board(app: AppHandle) -> Result<(), String> {
+    let board = app.get_webview_window("board").ok_or("board window missing")?;
+    if !board.is_visible().unwrap_or(false) {
+        if let Ok(Some(m)) = board.primary_monitor() {
+            let scale = m.scale_factor();
+            let size = board.outer_size().map_err(|e| e.to_string())?;
+            let x = m.position().x + m.size().width as i32 - size.width as i32 - (24.0 * scale) as i32;
+            let y = m.position().y + (110.0 * scale) as i32;
+            let _ = board.set_position(PhysicalPosition::new(x, y));
+        }
+        board.show().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn hide_board(app: AppHandle) -> Result<(), String> {
+    match app.get_webview_window("board") {
+        Some(b) => b.hide().map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// The bar grows to show captions or settings, and shrinks back so it never covers more than it needs.
+#[tauri::command]
+fn set_bar_height(app: AppHandle, height: f64) -> Result<(), String> {
+    let bar = app.get_webview_window("main").ok_or("main window missing")?;
+    bar.set_size(LogicalSize::new(BAR_WIDTH, height.clamp(60.0, 720.0)))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+fn place_bar(app: &AppHandle) {
+    let Some(bar) = app.get_webview_window("main") else { return };
+    if let Ok(Some(m)) = bar.primary_monitor() {
+        let scale = m.scale_factor();
+        let width = (BAR_WIDTH * scale) as i32;
+        let x = m.position().x + (m.size().width as i32 - width) / 2;
+        let y = m.position().y + (14.0 * scale) as i32;
+        let _ = bar.set_position(PhysicalPosition::new(x, y));
+    }
 }
 
 /// ARS never needs to load anything but its own bundled UI. Blocking every other
@@ -82,6 +257,12 @@ fn navigation_allowed(url: &tauri::Url) -> bool {
 pub fn run() {
     tauri::Builder::default()
         .manage(secret::default_store())
+        .manage(Watch {
+            on: Arc::new(AtomicBool::new(false)),
+            ring: Arc::new(Mutex::new(watch::FrameRing::new(watch::RING_CAP))),
+            epoch: Instant::now(),
+        })
+        .manage(AskGen(Arc::new(AtomicU64::new(0))))
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("nav-lock")
                 .on_navigation(|_webview, url| navigation_allowed(url))
@@ -97,18 +278,39 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            // Ctrl+Alt+Space toggles listening, even when ARS isn't focused.
-            // Another app may already own it (e.g. a quick-entry hotkey). That must not
-            // stop ARS from starting: run without the global hotkey instead.
+            place_bar(app.handle());
+            tauri::async_runtime::spawn(ask::warm_up());
+            // Ctrl+Alt+A starts talking, even when ARS isn't focused. Another app may
+            // already own it: that must not stop ARS from starting.
             if let Err(e) = app.global_shortcut().register(Shortcut::new(
                 Some(Modifiers::CONTROL | Modifiers::ALT),
-                Code::Space,
+                Code::KeyA,
             )) {
-                eprintln!("ARS: couldn't register Ctrl+Alt+Space ({e}); global hotkey disabled.");
+                eprintln!("ARS: couldn't register Ctrl+Alt+A ({e}); global hotkey disabled.");
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capture_screen, has_api_key, set_api_key, clear_api_key, ask_claude])
+        .on_window_event(|window, event| {
+            // Closing the bar quits ARS, even though the board window still exists (hidden).
+            if window.label() == "main" {
+                if let tauri::WindowEvent::Destroyed = event {
+                    window.app_handle().exit(0);
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            has_api_key,
+            set_api_key,
+            clear_api_key,
+            ask_stream,
+            cancel_ask,
+            start_watch,
+            stop_watch,
+            show_board,
+            hide_board,
+            set_bar_height,
+            quit_app
+        ])
         .run(tauri::generate_context!())
         .expect("error while running ARS");
 }

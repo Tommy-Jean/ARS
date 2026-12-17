@@ -2,72 +2,57 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
     <title>ARS</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <div id="app">
-      <aside class="side">
-        <header>
-          <h1>ARS</h1>
-          <button id="settings-btn" title="Settings" aria-label="Settings">⚙</button>
-        </header>
-        <div id="log" class="log" aria-live="polite"></div>
-        <div class="controls">
-          <div class="row">
-            <select id="mode" aria-label="Mode">
-              <option value="teach">Teach me</option>
-              <option value="ideas">Help me with ideas</option>
-            </select>
-            <label class="check"><input type="checkbox" id="use-screen" checked /> look at my screen</label>
-          </div>
-          <form id="ask-form" class="row">
-            <input id="ask" type="text" placeholder="Ask anything, or hold the mic…" autocomplete="off" />
-            <button type="button" id="mic" title="Talk (Ctrl+Alt+Space)" aria-label="Talk">🎙</button>
-            <button type="submit" id="send">Ask</button>
-          </form>
-          <div class="hint">Ctrl+Alt+Space to talk · Esc to stop</div>
-        </div>
-      </aside>
-      <main class="stage">
-        <div id="empty" class="empty">Ask me something. I'll explain it out loud and draw it here.</div>
-        <div id="lesson" class="lesson" hidden>
-          <div class="lesson-head">
-            <h2 id="lesson-title"></h2>
-            <div class="transport">
-              <button id="prev" aria-label="Previous step">⏮</button>
-              <button id="play" aria-label="Play or pause">⏯</button>
-              <button id="next" aria-label="Next step">⏭</button>
-              <span id="step-count"></span>
-            </div>
-          </div>
-          <div class="panes">
-            <div id="shot-pane" class="shot-pane" hidden>
-              <div class="shot-wrap"><img id="shot" alt="Your screen when you asked" /><div id="shot-overlay"></div></div>
-            </div>
-            <iframe id="visual" class="visual" sandbox="" title="Visual explanation"></iframe>
-          </div>
-          <p id="caption" class="caption"></p>
-        </div>
-      </main>
-    </div>
-    <dialog id="settings">
-      <form method="dialog">
+    <div id="root">
+      <div id="bar" class="capsule" data-tauri-drag-region>
+        <div id="orb" class="orb idle" data-tauri-drag-region title="Drag to move"><i data-tauri-drag-region></i></div>
+        <span class="brand" data-tauri-drag-region>ARS</span>
+        <form id="ask-form">
+          <input id="ask" type="text" placeholder="Ask, or press the mic" autocomplete="off" spellcheck="false" />
+        </form>
+        <button id="mic" class="icon" title="Talk (Ctrl+Alt+A). Starts watching your screen." aria-label="Talk">
+          <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        </button>
+        <button id="eye" class="icon" title="Watch my screen" aria-label="Watch my screen" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <button id="deeper" class="pill" hidden title="Ask Sonnet to think it through and add more">✦ Deeper</button>
+        <button id="settings-btn" class="icon" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+        </button>
+        <button id="close" class="icon" title="Quit ARS" aria-label="Quit ARS">✕</button>
+      </div>
+
+      <div id="card" class="card" hidden>
+        <p id="caption"></p>
+        <div class="card-foot"><span id="status"></span></div>
+      </div>
+
+      <form id="settings" class="card settings" hidden>
         <h3>Settings</h3>
         <label>Anthropic API key
           <input id="api-key" type="password" placeholder="sk-ant-…" autocomplete="off" />
         </label>
         <p id="key-status" class="note"></p>
         <button type="button" id="remove-key" hidden>Remove saved key</button>
-        <label>Model
-          <input id="model" type="text" />
-        </label>
-        <label>Voice speed <input id="rate" type="range" min="0.7" max="1.5" step="0.05" /></label>
-        <p class="note">The key is kept in Windows Credential Manager for your Windows account. ARS never shows it again once saved.</p>
-        <menu><button value="cancel">Cancel</button><button id="save-settings" value="default">Save</button></menu>
+        <div class="two">
+          <label>Fast model (first answer)<input id="fast-model" type="text" spellcheck="false" /></label>
+          <label>Deep model (Go deeper)<input id="deep-model" type="text" spellcheck="false" /></label>
+        </div>
+        <div class="two">
+          <label>Style
+            <select id="mode"><option value="teach">Teach me</option><option value="ideas">Think with me</option></select>
+          </label>
+          <label>Voice speed <input id="rate" type="range" min="0.7" max="1.6" step="0.05" /></label>
+        </div>
+        <p class="note">The key is kept in Windows Credential Manager for your Windows account. Screen frames stay in memory and are only sent with a question while watching is on.</p>
+        <div class="actions"><button type="button" id="cancel-settings">Cancel</button><button type="submit" class="primary">Save</button></div>
       </form>
-    </dialog>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

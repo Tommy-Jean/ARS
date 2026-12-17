@@ -13,7 +13,8 @@ for (const bad of ["tauri-plugin-fs", "tauri-plugin-shell", "tauri-plugin-dialog
 }
 if (/features\s*=\s*\[[^\]]*protocol-asset/.test(cargo)) problems.push("Cargo.toml enables protocol-asset (serves local files)");
 
-const allowedPerms = new Set(["core:default"]);
+// core:default, plus dragging the frameless bar and board (no file, shell or network access).
+const allowedPerms = new Set(["core:default", "core:window:allow-start-dragging"]);
 for (const f of readdirSync("src-tauri/capabilities")) {
   const cap = JSON.parse(read(`src-tauri/capabilities/${f}`));
   for (const p of cap.permissions ?? []) {

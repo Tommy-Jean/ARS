@@ -12,16 +12,42 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "ARS",
-        "width": 1180,
-        "height": 760,
-        "minWidth": 820,
-        "minHeight": 520,
+        "url": "index.html",
+        "width": 640,
+        "height": 76,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": false,
+        "contentProtected": true,
         "dragDropEnabled": false
+      },
+      {
+        "label": "board",
+        "title": "ARS board",
+        "url": "board.html",
+        "width": 860,
+        "height": 560,
+        "minWidth": 480,
+        "minHeight": 320,
+        "resizable": true,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "contentProtected": true,
+        "dragDropEnabled": false,
+        "visible": false,
+        "focus": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' about: data: blob:; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src 'none'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "bundle": {

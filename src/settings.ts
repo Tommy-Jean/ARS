@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL } from "./claude";
+import { DEEP_MODEL, FAST_MODEL } from "./prompt";
 import type { Settings } from "./types";
 
 const KEY = "ars.settings.v1";
@@ -16,15 +16,20 @@ function readRaw(store: StorageLike): Record<string, unknown> {
 
 export function loadSettings(store: StorageLike = localStorage): Settings {
   const s = readRaw(store);
+  const str = (v: unknown, d: string) => (typeof v === "string" && v.trim() ? v.trim() : d);
   return {
-    model: typeof s.model === "string" && s.model ? s.model : DEFAULT_MODEL,
-    rate: typeof s.rate === "number" ? s.rate : 1,
+    // The old single "model" setting is deliberately not carried over: answers now
+    // start on the fast model, and the deep model is a button away.
+    fastModel: str(s.fastModel, FAST_MODEL),
+    deepModel: str(s.deepModel, DEEP_MODEL),
+    rate: typeof s.rate === "number" && s.rate > 0 ? s.rate : 1,
+    mode: s.mode === "ideas" ? "ideas" : "teach",
   };
 }
 
-/** Saves model and voice speed only. The API key never goes into web storage. */
+/** Saves models, style and voice speed only. The API key never goes into web storage. */
 export function saveSettings(s: Settings, store: StorageLike = localStorage): void {
-  store.setItem(KEY, JSON.stringify({ model: s.model, rate: s.rate }));
+  store.setItem(KEY, JSON.stringify({ fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode }));
 }
 
 /**

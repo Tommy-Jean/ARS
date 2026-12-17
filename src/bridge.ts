@@ -1,0 +1,57 @@
+// Calls into the Rust side. The API key is write-only from here, and screen frames
+// never come back to the webview: Rust attaches them to the request itself.
+import type { StreamEvent, StreamFn } from "./session";
+
+const NEEDS_APP =
+  "This part of ARS runs in the desktop app. Start it with `npx tauri dev` or the installed app.";
+
+export const inApp = () => "__TAURI_INTERNALS__" in window;
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!inApp()) throw new Error(NEEDS_APP);
+  const { invoke } = await import("@tauri-apps/api/core");
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    // Tauri rejects with plain strings; callers expect Errors.
+    throw e instanceof Error ? e : new Error(String(e));
+  }
+}
+
+export const hasApiKey = () => call<boolean>("has_api_key");
+export const setApiKey = (key: string) => call<void>("set_api_key", { key });
+export const clearApiKey = () => call<void>("clear_api_key");
+
+export const startWatch = () => call<void>("start_watch");
+export const stopWatch = () => call<void>("stop_watch");
+
+export const showBoard = () => call<void>("show_board");
+export const hideBoard = () => call<void>("hide_board");
+export const setBarHeight = (height: number) => call<void>("set_bar_height", { height });
+export const quitApp = () => call<void>("quit_app");
+
+function abortError(): Error {
+  return new DOMException("The request was cancelled.", "AbortError");
+}
+
+/** Stream an answer. Rust adds the key (and the screen frames when `frames` is true). */
+export const askStream: StreamFn = async (body, frames, on, signal) => {
+  if (signal?.aborted) throw abortError();
+  const { Channel } = await import("@tauri-apps/api/core");
+  const channel = new Channel<StreamEvent>();
+  let stopped = false;
+  channel.onmessage = (e) => {
+    if (!stopped) on(e);
+  };
+  const run = call<void>("ask_stream", { body, frames, onEvent: channel });
+  if (!signal) return run;
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      stopped = true;
+      void call("cancel_ask").catch(() => {});
+      reject(abortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    run.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+};

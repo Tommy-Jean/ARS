@@ -11,15 +11,22 @@ function fakeStorage(initial?: unknown): StorageLike & { raw(): string | null } 
 }
 
 describe("settings no longer hold the API key", () => {
-  it("loadSettings ignores a stored apiKey", () => {
-    const s = loadSettings(fakeStorage({ apiKey: "sk-ant-old", model: "m", rate: 1.2 }));
-    expect(s).toEqual({ model: "m", rate: 1.2 });
+  it("loadSettings ignores a stored apiKey and the old single model (moves to Haiku/Sonnet)", () => {
+    const s = loadSettings(fakeStorage({ apiKey: "sk-ant-old", model: "claude-sonnet-5-5", rate: 1.2 }));
+    expect(s).toEqual({ fastModel: "claude-haiku-5-5", deepModel: "claude-sonnet-5-5", rate: 1.2, mode: "teach" });
     expect("apiKey" in s).toBe(false);
+  });
+
+  it("loadSettings keeps saved models and mode, and rejects bad values", () => {
+    expect(loadSettings(fakeStorage({ fastModel: "f", deepModel: "d", rate: 1, mode: "ideas" })))
+      .toEqual({ fastModel: "f", deepModel: "d", rate: 1, mode: "ideas" });
+    expect(loadSettings(fakeStorage({ mode: "weird", rate: "fast" })).mode).toBe("teach");
+    expect(loadSettings(fakeStorage("not an object")).rate).toBe(1);
   });
 
   it("saveSettings never writes a key", () => {
     const st = fakeStorage();
-    saveSettings({ model: "m", rate: 1 }, st);
+    saveSettings({ fastModel: "f", deepModel: "d", rate: 1, mode: "teach" }, st);
     expect(st.raw()).not.toMatch(/apiKey|sk-ant/);
   });
 });
@@ -31,7 +38,7 @@ describe("migrateLegacyKey", () => {
     expect(await migrateLegacyKey(st, setKey)).toBe(true);
     expect(setKey).toHaveBeenCalledWith("sk-ant-old");
     expect(st.raw()).not.toMatch(/apiKey|sk-ant/);
-    expect(JSON.parse(st.raw()!)).toEqual({ model: "m", rate: 1.2 });
+    expect(JSON.parse(st.raw()!)).toEqual({ model: "m", rate: 1.2 }); // other fields untouched
   });
 
   it("does NOT wipe the old key if saving to the secure store fails", async () => {

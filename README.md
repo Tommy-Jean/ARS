@@ -8,19 +8,27 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
 ## How it works
 
 ```
-mic / typed question ─┐
-screen capture (Rust) ─┴─> Claude (vision + forced `present` tool)
-                              └─> steps: { say, svg, highlights }
-                                    ├─> spoken aloud (step by step)
-                                    └─> SVG animation + screenshot highlights shown in sync
+ overlay bar (always on top)          board window (always on top)
+ ┌ ◉ ARS [ask…] 🎤 👁 ✦ ⚙ ✕ ┐          ┌ title ··· ✦ Go deeper ✕ ┐
+ └ caption of what it's saying ┘        │  live pen drawing        │
+                                        └──────────────────────────┘
+ 🎤 → starts watching the screen (1 frame/s, in memory) + speech recognition
+ question ─> Rust: key from Credential Manager + recent frames ─> Claude (streaming)
+          <─ TITLE / SAY / DRAW lines, one per line, as they're generated
+             SAY  → spoken immediately, sentence by sentence
+             DRAW → drawn stroke by stroke on the board
+ ✦ Go deeper → same conversation, Sonnet 5.5 with thinking, keeps drawing
 ```
 
-- `src/claude.ts` – request building, system prompts (Teach / Ideas), the `present` tool schema.
-- `src/keystore.ts`, `src-tauri/src/secret.rs`, `src-tauri/src/ask.rs` – the API key lives in Windows Credential Manager; Rust adds it to the request and is the only code that talks to the network.
-- `src/sanitize.ts` – validates and cleans model output. SVG is also shown in a script-less sandboxed iframe.
-- `src/player.ts` – plays a lesson: speech and visual per step, with pause / next / previous.
-- `src/capture.ts`, `src-tauri/src/lib.rs` – native screen capture (`xcap`) and the global hotkey.
-- `src/voice.ts` – v0 speech in/out using the webview's built-in engines.
+- Fast first answer: Claude Haiku 5.5 with thinking off and low effort; the first stroke usually lands
+  in about a second. The board shows the measured time to first stroke.
+- `src/main.ts` (bar), `src/board.ts` (live drawing), `src/protocol.ts` (the TITLE/SAY/DRAW line protocol,
+  untrusted input clamped and drawn on a canvas, no HTML or SVG from the model), `src/prompt.ts` (system prompts,
+  fast vs deep requests), `src/session.ts` (stream to commands), `src/draw.ts` (pen geometry).
+- `src-tauri/src/ask.rs` + `sse.rs`: the only network code; streams from one hard-coded URL.
+  `watch.rs`: rolling buffer of screen frames and which ones go with a question (up to 3 from the last 8 s,
+  so it can follow a video). `secret.rs`: the API key in Windows Credential Manager.
+- ARS's windows are excluded from screen capture, so it never sees itself.
 
 ## Run it
 
@@ -41,12 +49,13 @@ CI builds the Windows installer on every push: **Actions → Build (Windows) →
 - The API key is stored in Windows Credential Manager for your Windows account. That protects it from
   the webview, screenshots and casual file access, but any program running as you can still read it.
 - Cancelling a lesson (Esc) stops waiting for the answer; the request itself still finishes in the background.
-- If another app already owns Ctrl+Alt+Space, ARS starts without the global hotkey (it logs a warning).
+- Talk hotkey: Ctrl+Alt+A. If another app already owns it, ARS starts without it (it logs a warning).
+- Watching sends up to 3 screen frames with each question while the eye is on: more tokens per question.
+  Turn it off with the eye button when you don't need it.
 - Speech recognition uses the webview's engine, which may not work in every WebView2 setup
   (typing always works). Plan: local Whisper/Parakeet for STT, a better TTS voice.
-- Responses arrive whole, then play. Plan: stream steps so the first one speaks sooner.
 - Not yet tested on a real Windows machine. The Rust side is verified by CI only.
-- Planned: a transparent overlay for annotations drawn directly on the screen, memory, saved lessons.
+- Planned: drawing directly on top of your screen, memory, saved lessons.
 
 ## Security: no file or drive access
 

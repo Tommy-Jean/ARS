@@ -18,35 +18,86 @@ pub fn format_api_error(status: u16, body: &str) -> String {
     }
 }
 
-/// POST `body` to the Messages API with `key`. Returns the raw response text on success.
-pub async fn call(key: &str, body: &serde_json::Value) -> Result<String, String> {
+use crate::sse::{interpret, Delta, SseParser};
+use std::sync::OnceLock;
+
+/// One client for the app's lifetime: keeps the TLS connection to the API warm,
+/// which saves a few hundred milliseconds on every question after the first.
+fn client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c);
+    }
+    let c = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(90))
+        .pool_idle_timeout(Duration::from_secs(300))
+        .tcp_keepalive(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("Couldn't start a network client: {}", e.without_url()))?;
+    Ok(CLIENT.get_or_init(|| c))
+}
+
+/// Stream a Messages API request with `key`, calling `on` for each piece of the answer
+/// as it arrives. Stops early (Ok) as soon as `cancelled()` is true.
+pub async fn stream(
+    key: &str,
+    body: &serde_json::Value,
+    cancelled: impl Fn() -> bool,
+    mut on: impl FnMut(Delta),
+) -> Result<(), String> {
     let mut key_header = reqwest::header::HeaderValue::from_str(key)
         .map_err(|_| "The saved API key can't be used in a request. Save it again in Settings.".to_string())?;
     key_header.set_sensitive(true);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(180))
-        .build()
-        .map_err(|e| format!("Couldn't start a network client: {}", e.without_url()))?;
+    let mut body = body.clone();
+    body["stream"] = serde_json::Value::Bool(true);
 
-    let res = client
+    let mut res = client()?
         .post(API_URL)
         .header("x-api-key", key_header)
         .header("anthropic-version", "2023-06-01")
-        .json(body)
+        .json(&body)
         .send()
         .await
         .map_err(|e| format!("Couldn't reach the Claude API: {}", e.without_url()))?;
 
     let status = res.status();
-    let text = res
-        .text()
-        .await
-        .map_err(|e| format!("Couldn't read the Claude API response: {}", e.without_url()))?;
     if !status.is_success() {
+        let text = res.text().await.unwrap_or_default();
         return Err(format_api_error(status.as_u16(), &text));
     }
-    Ok(text)
+
+    let mut parser = SseParser::default();
+    loop {
+        if cancelled() {
+            return Ok(());
+        }
+        let chunk = res
+            .chunk()
+            .await
+            .map_err(|e| format!("The answer was cut off: {}", e.without_url()))?;
+        let Some(chunk) = chunk else { return Ok(()) };
+        for ev in parser.push(&chunk) {
+            match interpret(&ev) {
+                Delta::Error(m) => return Err(format!("Claude API error: {m}")),
+                Delta::Stop => {
+                    on(Delta::Stop);
+                    return Ok(());
+                }
+                Delta::Other => {}
+                d => on(d),
+            }
+        }
+    }
+}
+
+/// Open the TLS connection ahead of the first question with a bare HEAD request
+/// (no key, no body), so the first real question does not pay for the handshake.
+pub async fn warm_up() {
+    if let Ok(c) = client() {
+        let _ = c.head(API_URL).send().await;
+    }
 }
 
 #[cfg(test)]
