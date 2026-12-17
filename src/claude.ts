@@ -23,6 +23,8 @@ How to help:
 - 3-6 steps. Finish with the single best next action.
 - If a screenshot is attached, use what's visible as context for the idea.`;
 
+const TOOL_RULE = `Always answer by calling the "present" tool exactly once. Never reply with plain text outside the tool call.`;
+
 const SVG_RULES = `SVG rules for "svg": a complete <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450"> element, self-contained. Transparent background (the app is dark): use light strokes and text (#e8ecf3), accent colors #6ea8fe, #7ee0b0, #ffcf6e, #ff8f8f. Text at least 18px, font-family sans-serif. No <script>, no event handlers, no external links or images. Animate with SMIL (<animate>, <animateTransform>) or CSS @keyframes inside the svg so things appear in the order you mention them (use begin/animation-delay).`;
 
 const PRESENT_TOOL = {
@@ -80,7 +82,7 @@ export interface AskArgs {
 }
 
 export function buildRequest(a: AskArgs) {
-  const system = `${a.mode === "teach" ? TEACH_RULES : IDEAS_RULES}\n\n${SVG_RULES}`;
+  const system = `${a.mode === "teach" ? TEACH_RULES : IDEAS_RULES}\n\n${SVG_RULES}\n\n${TOOL_RULE}`;
   const content: unknown[] = [];
   if (a.screenshot) {
     content.push({
@@ -99,7 +101,9 @@ export function buildRequest(a: AskArgs) {
     max_tokens: 8000,
     system,
     tools: [PRESENT_TOOL],
-    tool_choice: { type: "tool", name: "present" },
+    // Not forced: newer models (e.g. Sonnet 5.5) reject tool_choice "any"/"tool" with a 400.
+    // TOOL_RULE in the system prompt makes the model answer through the tool instead.
+    tool_choice: { type: "auto" },
     messages,
   };
 }

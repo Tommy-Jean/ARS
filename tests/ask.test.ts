@@ -53,3 +53,13 @@ describe("ask (key handled in Rust)", () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+describe("request shape for models that reject forced tool use", () => {
+  it("does not force tool_choice (Sonnet 5.5 and others return 400 for any/tool)", () => {
+    expect(buildRequest(base).tool_choice).toEqual({ type: "auto" });
+  });
+
+  it("tells the model in the system prompt to answer by calling the present tool", () => {
+    expect(buildRequest(base).system).toMatch(/calling the "present" tool exactly once/i);
+  });
+});

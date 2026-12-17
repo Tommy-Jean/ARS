@@ -30,7 +30,7 @@ describe("parseLesson", () => {
 });
 
 describe("buildRequest", () => {
-  it("attaches the screenshot and forces the present tool", () => {
+  it("attaches the screenshot and offers the present tool without forcing it", () => {
     const r = buildRequest({
       question: "what is this?",
       mode: "teach",
@@ -38,7 +38,8 @@ describe("buildRequest", () => {
       screenshot: { mediaType: "image/jpeg", data: "AAAA" },
       settings: { model: "", rate: 1 },
     });
-    expect(r.tool_choice).toEqual({ type: "tool", name: "present" });
+    expect(r.tool_choice).toEqual({ type: "auto" });
+    expect(r.tools.map((t) => t.name)).toEqual(["present"]);
     const last = r.messages[r.messages.length - 1].content as { type: string }[];
     expect(last.map((b) => b.type)).toEqual(["image", "text"]);
     expect(r.model).toBe("claude-sonnet-5-5");
