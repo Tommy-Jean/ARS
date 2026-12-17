@@ -69,6 +69,13 @@ jobs:
         env: { BROWSER_CHANNEL: msedge }
         continue-on-error: true
       - run: npx tauri build
+      # The real app on Windows (WebView2): load the models and print a timeline.
+      - name: App self-test (real WebView2)
+        shell: bash
+        continue-on-error: true
+        run: |
+          ARS_SELFTEST=1 timeout 300 ./src-tauri/target/release/ars.exe > selftest.txt 2>&1 || echo "exit code $?"
+          cat selftest.txt
       - uses: actions/upload-artifact@v4
         with:
           name: ARS-windows-installer

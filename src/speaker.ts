@@ -32,6 +32,7 @@ export class Speaker implements Voice {
   onState: (s: Speaker["state"], detail?: string) => void = () => {};
   /** For the voice check: how long things took. */
   stats: { loadMs?: number; warmMs?: number; lastGenMs?: number; threads?: boolean; error?: string } = {};
+  log: string[] = [];
 
   private worker: Worker | null = null;
   private ctx: AudioContext | null = null;
@@ -54,7 +55,9 @@ export class Speaker implements Voice {
     );
     this.worker.onmessage = (e: MessageEvent) => {
       const m = e.data;
-      if (m.type === "progress") {
+      if (m.type === "log") {
+        this.log.push(`voice ${m.line}`);
+      } else if (m.type === "progress") {
         if (this.state === "loading") this.onState("loading", `${m.pct}%`);
       } else if (m.type === "ready") {
         clearTimeout(giveUp);

@@ -309,6 +309,20 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// CI starts the app with ARS_SELFTEST=1 to measure model loading inside the real window.
+#[tauri::command]
+fn selftest_mode() -> bool {
+    std::env::var("ARS_SELFTEST").is_ok_and(|v| v == "1")
+}
+
+#[tauri::command]
+fn selftest_report(app: AppHandle, text: String) {
+    if selftest_mode() {
+        println!("=== ARS SELFTEST ===\n{text}\n=== END ===");
+        app.exit(0);
+    }
+}
+
 fn place_bar(app: &AppHandle) {
     let Some(bar) = app.get_webview_window("main") else { return };
     if let Ok(Some(m)) = bar.primary_monitor() {
@@ -387,7 +401,9 @@ pub fn run() {
             open_board,
             hide_board,
             set_bar_size,
-            quit_app
+            quit_app,
+            selftest_mode,
+            selftest_report
         ])
         .run(tauri::generate_context!())
         .expect("error while running ARS");

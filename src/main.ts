@@ -431,12 +431,40 @@ async function voiceCheck(): Promise<string> {
       lines.push(`voice test failed: ${(e as Error).message}`);
     }
   }
+  lines.push(...speaker.log.slice(-6), ...mic.log.slice(-6));
   return lines.join("\n");
 }
 (window as unknown as Record<string, unknown>).__ars = {
   voiceCheck,
   state: () => ({ voice: speaker.state, ears: mic.recognizerReady, earsSettled: earsReady, voicePct, earsPct, voiceStats: speaker.stats, earStats: mic.stats }),
 };
+/** CI runs the installed app with ARS_SELFTEST=1: measure everything, print it, quit. */
+async function selfTest(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const t0 = performance.now();
+  const lines: string[] = [];
+  // How fast does this window get a big file from the app itself?
+  try {
+    const f0 = performance.now();
+    const r = await fetch("/models/onnx-community/moonshine-base-ONNX/onnx/encoder_model_quantized.onnx");
+    const n = (await r.arrayBuffer()).byteLength;
+    const s = (performance.now() - f0) / 1000;
+    lines.push(`fetch 20 MB model file: ${(n / 1e6).toFixed(1)} MB in ${s.toFixed(1)} s (${(n / 1e6 / s).toFixed(1)} MB/s), status ${r.status}`);
+  } catch (e) {
+    lines.push(`fetch model file failed: ${(e as Error).message}`);
+  }
+  while ((!voiceReady || !earsReady) && performance.now() - t0 < 150_000) await new Promise((r) => setTimeout(r, 1000));
+  lines.push(`settled after ${((performance.now() - t0) / 1000).toFixed(1)} s: voice ${speaker.state}, ears ${mic.recognizerReady ? "ready" : "not ready"}`);
+  lines.push(...speaker.log, ...mic.log);
+  lines.push(await voiceCheck());
+  await invoke("selftest_report", { text: lines.join("\n") });
+}
+void (async () => {
+  if (!inApp()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  if (await invoke<boolean>("selftest_mode").catch(() => false)) void selfTest();
+})();
+
 $("voice-check").addEventListener("click", async () => {
   const out = $("check-out");
   out.hidden = false;

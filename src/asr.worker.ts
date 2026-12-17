@@ -20,6 +20,7 @@ function load(): Promise<Asr> {
     device: "wasm",
     progress_callback: (p: { status: string; file?: string; progress?: number }) => {
       if (p.status === "progress" && p.file?.endsWith(".onnx")) postMessage({ type: "progress", pct: Math.round(p.progress ?? 0) });
+      if (p.status === "done" && p.file) postMessage({ type: "log", line: `${Math.round(performance.now())} ms: got ${p.file}` });
     },
   });
   return asr;
@@ -35,6 +36,7 @@ self.onmessage = (e: MessageEvent<Req>) => {
     load().then(
       async (p) => {
         const loadMs = Math.round(performance.now() - t0);
+        postMessage({ type: "log", line: `${Math.round(performance.now())} ms: model session ready` });
         await p(new Float32Array(16000)); // warm up
         postMessage({ type: "ready", loadMs, threads: self.crossOriginIsolated });
       },

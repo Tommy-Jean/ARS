@@ -11,6 +11,7 @@ export class Mic {
   onAsrProgress: (pct: number) => void = () => {};
   /** For the voice check. */
   stats: { loadMs?: number; lastMs?: number; threads?: boolean; error?: string } = {};
+  log: string[] = [];
 
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
@@ -55,7 +56,8 @@ export class Mic {
     }
     this.asr.onmessage = (e: MessageEvent) => {
       const m = e.data;
-      if (m.type === "progress") this.onAsrProgress(m.pct);
+      if (m.type === "log") this.log.push(`ears ${m.line}`);
+      else if (m.type === "progress") this.onAsrProgress(m.pct);
       else if (m.type === "ready") {
         clearTimeout(giveUp);
         if (settled) return;
