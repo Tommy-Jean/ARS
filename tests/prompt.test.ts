@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildRequest, DEEP_MODEL, FAST_MODEL, DEEPER_PROMPT } from "../src/prompt";
 
-const settings = { fastModel: FAST_MODEL, deepModel: DEEP_MODEL, rate: 1, mode: "teach" as const };
+const settings = { fastModel: FAST_MODEL, deepModel: DEEP_MODEL, rate: 1, mode: "teach" as const, voice: "bm_george", wake: true };
 
 describe("buildRequest", () => {
   it("fast answers use Haiku 5.5 with thinking off and low effort", () => {
@@ -31,7 +31,7 @@ describe("buildRequest", () => {
 
   it("system prompt teaches the line protocol and the board size", () => {
     const r = buildRequest({ question: "q", history: [], settings, deep: false });
-    for (const s of ["TITLE", "SAY", "DRAW", "1000", "600", "Screen frames"]) expect(r.system).toContain(s);
+    for (const s of ["TITLE", "SAY", "DRAW", "PAGE", "\"box\"", "\"curve\"", "1000", "600", "Screen frames", "Never two SAY lines in a row"]) expect(r.system).toContain(s);
     const ideas = buildRequest({ question: "q", history: [], settings: { ...settings, mode: "ideas" }, deep: false });
     expect(ideas.system).not.toEqual(r.system);
   });

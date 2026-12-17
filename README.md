@@ -8,27 +8,27 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
 ## How it works
 
 ```
- overlay bar (always on top)          board window (always on top)
- ┌ ◉ ARS [ask…] 🎤 👁 ✦ ⚙ ✕ ┐          ┌ title ··· ✦ Go deeper ✕ ┐
- └ caption of what it's saying ┘        │  live pen drawing        │
-                                        └──────────────────────────┘
- 🎤 → starts watching the screen (1 frame/s, in memory) + speech recognition
- question ─> Rust: key from Credential Manager + recent frames ─> Claude (streaming)
-          <─ TITLE / SAY / DRAW lines, one per line, as they're generated
-             SAY  → spoken immediately, sentence by sentence
-             DRAW → drawn stroke by stroke on the board
- ✦ Go deeper → same conversation, Sonnet 5.5 with thinking, keeps drawing
+ the orb (always on top)                   explanation boxes (always on top)
+   click / Ctrl+Alt+A / "Hey ARS"          ┌ title ··· ✦ Go deeper ✕ ┐  ┌ box 2 (PAGE) ┐
+   → listens (local Moonshine)             │  pen draws each sentence │  │              │
+   → starts watching the screen            │  while it is spoken      │  │              │
+                                           └──────────────────────────┘  └──────────────┘
+ question ─> Rust: key from Credential Manager + recent screen frames ─> Claude (streaming)
+          <─ TITLE / SAY / DRAW / PAGE lines
+             SAY  → local Kokoro voice, sentence by sentence (next one generated while this one plays)
+             DRAW → queued with its sentence, drawn across exactly the time that sentence takes
+             PAGE → continues on a second box
 ```
 
-- Fast first answer: Claude Haiku 5.5 with thinking off and low effort; the first stroke usually lands
-  in about a second. The board shows the measured time to first stroke.
-- `src/main.ts` (bar), `src/board.ts` (live drawing), `src/protocol.ts` (the TITLE/SAY/DRAW line protocol,
-  untrusted input clamped and drawn on a canvas, no HTML or SVG from the model), `src/prompt.ts` (system prompts,
-  fast vs deep requests), `src/session.ts` (stream to commands), `src/draw.ts` (pen geometry).
-- `src-tauri/src/ask.rs` + `sse.rs`: the only network code; streams from one hard-coded URL.
-  `watch.rs`: rolling buffer of screen frames and which ones go with a question (up to 3 from the last 8 s,
-  so it can follow a video). `secret.rs`: the API key in Windows Credential Manager.
-- ARS's windows are excluded from screen capture, so it never sees itself.
+- **Fast first answer**: Claude Haiku 5.5, thinking off, low effort. ✦ Go deeper: Sonnet 5.5 with thinking.
+- **Voice**: Kokoro-82M on your PC (George, Fable, Emma, Heart). Falls back to Windows voices if it can't load.
+- **Ears**: Moonshine on your PC, with a voice-activity detector. "Hey ARS" is matched on short local
+  transcripts; audio never leaves the PC. Say "Hey ARS, what is…" in one breath, or pause after "Hey ARS".
+- **Screen**: 1 frame/s while watching, in memory only; up to 3 recent frames go with a question.
+  ARS blanks out its own windows in those frames, but stays visible to OBS, Discord, NVIDIA and screen shares.
+- Code: `src/main.ts` (orb window), `src/orb.ts` (pixel orb), `src/speaker.ts` + `src/tts.worker.ts` (voice),
+  `src/mic.ts`, `src/vad.ts`, `src/wake.ts`, `src/asr.worker.ts` (ears), `src/choreo.ts` (speech ↔ drawing sync),
+  `src/board.ts` (pen), `src/protocol.ts`, `src/prompt.ts`, `src/session.ts`. Rust: `ask.rs`, `sse.rs`, `watch.rs`, `secret.rs`.
 
 ## Run it
 
@@ -36,7 +36,9 @@ Needs Node 20+, Rust, and an Anthropic API key (entered in the app's ⚙ Setting
 
 ```bash
 npm install
+npm run models      # once: downloads the voice + speech models into public/ (~190 MB)
 npm test            # unit tests
+npm run test:voice  # loads the real models: Kokoro speaks, Moonshine transcribes
 npm run dev         # UI only, in a browser (can't call Claude: the key lives in the desktop app)
 npx tauri dev       # the desktop app
 npx tauri build     # Windows installer (NSIS)
@@ -52,8 +54,8 @@ CI builds the Windows installer on every push: **Actions → Build (Windows) →
 - Talk hotkey: Ctrl+Alt+A. If another app already owns it, ARS starts without it (it logs a warning).
 - Watching sends up to 3 screen frames with each question while the eye is on: more tokens per question.
   Turn it off with the eye button when you don't need it.
-- Speech recognition uses the webview's engine, which may not work in every WebView2 setup
-  (typing always works). Plan: local Whisper/Parakeet for STT, a better TTS voice.
+- The installer is larger (~200 MB) because the voice and speech models ship inside it.
+- "Hey ARS" keeps the microphone open while enabled (Windows shows the mic icon). Turn it off in Settings.
 - Not yet tested on a real Windows machine. The Rust side is verified by CI only.
 - Planned: drawing directly on top of your screen, memory, saved lessons.
 

@@ -67,6 +67,19 @@ pub fn pick(ages_ms: &[u64], max: usize, span_ms: u64) -> Vec<usize> {
     out
 }
 
+/// A window rectangle (x, y, width, height in physical pixels, desktop coordinates)
+/// clipped to a monitor, in that monitor's own pixel coordinates.
+pub fn clip_rect(win: (i32, i32, u32, u32), mon: (i32, i32, u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let x0 = win.0.max(mon.0);
+    let y0 = win.1.max(mon.1);
+    let x1 = (win.0 + win.2 as i32).min(mon.0 + mon.2 as i32);
+    let y1 = (win.1 + win.3 as i32).min(mon.1 + mon.3 as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some(((x0 - mon.0) as u32, (y0 - mon.1) as u32, (x1 - x0) as u32, (y1 - y0) as u32))
+}
+
 /// Put the frames in front of the question in the last user message.
 pub fn attach_frames(body: &mut serde_json::Value, frames: &[(f32, String)]) -> Result<(), String> {
     if frames.is_empty() {
@@ -84,7 +97,7 @@ pub fn attach_frames(body: &mut serde_json::Value, frames: &[(f32, String)]) -> 
     let mut content = vec![serde_json::json!({
         "type": "text",
         "text": format!(
-            "Screen frames from the user's display, oldest first ({} frame{}). If they differ, it is a video or something changing.",
+            "Screen frames from the user's display, oldest first ({} frame{}). If they differ, it is a video or something changing. Solid dark rectangles are ARS's own windows, blanked out: ignore them.",
             frames.len(),
             if frames.len() == 1 { "" } else { "s" }
         )
@@ -138,6 +151,17 @@ mod tests {
         assert_eq!(sel[0].0, 2.0);
         r.clear();
         assert!(r.select(4000).is_empty());
+    }
+
+    #[test]
+    fn clip_rect_handles_overlap_offsets_and_misses() {
+        let mon = (0, 0, 1920, 1080);
+        assert_eq!(clip_rect((100, 50, 200, 100), mon), Some((100, 50, 200, 100)));
+        assert_eq!(clip_rect((1800, 1000, 300, 300), mon), Some((1800, 1000, 120, 80)));
+        assert_eq!(clip_rect((-50, -20, 100, 100), mon), Some((0, 0, 50, 80)));
+        assert_eq!(clip_rect((2000, 0, 100, 100), mon), None);
+        // a second monitor to the left of the primary one
+        assert_eq!(clip_rect((-1000, 10, 200, 200), (-1920, 0, 1920, 1080)), Some((920, 10, 200, 200)));
     }
 
     #[test]

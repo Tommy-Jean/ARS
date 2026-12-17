@@ -5,4 +5,6 @@ export interface Settings {
   deepModel: string;
   rate: number;
   mode: Mode;
+  voice: string;
+  wake: boolean;
 }

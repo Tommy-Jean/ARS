@@ -1,26 +1,29 @@
-// The overlay bar: always on top, always ready. Ask by typing or talking; the answer
-// is spoken here and drawn live on the board window.
+// The orb: always on top. Click it (or Ctrl+Alt+A, or say "Hey ARS") and ask. The answer
+// is spoken by a local voice and drawn on explanation boxes, each drawing timed to its sentence.
 import { emitTo, listen as onEvent } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  askStream, clearApiKey, hasApiKey, inApp, quitApp, setApiKey, setBarHeight,
-  showBoard, startWatch, stopWatch,
+  askStream, clearApiKey, hasApiKey, inApp, openBoard, quitApp, setApiKey, setBarSize, startWatch, stopWatch,
 } from "./bridge";
+import { Choreographer } from "./choreo";
+import { Mic } from "./mic";
+import { Orb, type OrbMode } from "./orb";
 import { buildRequest, DEEPER_PROMPT, type Turn } from "./prompt";
 import { runAnswer } from "./session";
 import { loadSettings, migrateLegacyKey, saveSettings } from "./settings";
+import { Speaker, VOICES } from "./speaker";
 import type { Mode } from "./types";
-import { listen, say, speaking, stopSpeaking, sttSupported } from "./voice";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const root = $("root");
-const orb = $("orb");
-const askInput = $<HTMLInputElement>("ask");
-const micBtn = $<HTMLButtonElement>("mic");
-const eyeBtn = $<HTMLButtonElement>("eye");
-const deeperBtn = $<HTMLButtonElement>("deeper");
-const card = $("card");
+const bubble = $("bubble");
 const caption = $("caption");
 const statusEl = $("status");
+const meter = $("meter");
+const askForm = $<HTMLFormElement>("ask-form");
+const askInput = $<HTMLInputElement>("ask");
+const eyeBtn = $<HTMLButtonElement>("eye");
+const deeperBtn = $<HTMLButtonElement>("deeper");
 const settingsForm = $<HTMLFormElement>("settings");
 
 let settings = loadSettings();
@@ -28,34 +31,82 @@ let history: Turn[] = [];
 let watching = false;
 let keySaved = false;
 let inflight: AbortController | null = null;
+let choreo: Choreographer | null = null;
 let gen = 0;
 let hideTimer = 0;
-let canGoDeeper = false;
+let listening = false;
 
-// --- small helpers -------------------------------------------------------------
-type OrbState = "idle" | "listening" | "thinking" | "speaking" | "error";
-const setOrb = (s: OrbState) => (orb.className = `orb ${s}`);
+const speaker = new Speaker();
+speaker.voice = settings.voice;
+speaker.speed = settings.rate;
+const mic = new Mic();
+mic.wakeEnabled = settings.wake;
+let micLevel = 0;
+mic.onLevel = (v) => (micLevel = v);
 
-const board = (event: string, payload?: unknown) =>
-  inApp() ? emitTo("board", event, payload).catch(() => {}) : Promise.resolve();
+const orb = new Orb($<HTMLCanvasElement>("orb"));
+orb.level = () => (orb.mode === "listening" ? micLevel : speaker.level());
+const setOrb = (m: OrbMode) => (orb.mode = m);
 
-function showCard(text: string, status = "", error = false): void {
+// The window is exactly as big as what's showing, so it never blocks clicks behind it.
+if (inApp()) {
+  new ResizeObserver(() => {
+    const r = root.getBoundingClientRect();
+    void setBarSize(Math.ceil(r.width), Math.ceil(r.height)).catch(() => {});
+  }).observe(root);
+}
+
+// --- the bubble -----------------------------------------------------------------------
+function show(text: string, status = "", error = false): void {
   clearTimeout(hideTimer);
   caption.textContent = text;
   statusEl.textContent = status;
-  card.classList.toggle("err", error);
-  card.hidden = false;
+  bubble.classList.toggle("err", error);
+  bubble.hidden = false;
 }
-function hideCardSoon(ms = 7000): void {
+function hideSoon(ms = 6000): void {
   clearTimeout(hideTimer);
   hideTimer = window.setTimeout(() => {
-    if (!speaking() && !inflight) card.hidden = true;
+    if (!speaker.speaking && !inflight && !listening) bubble.hidden = true;
   }, ms);
 }
+function meterLoop(): void {
+  meter.classList.toggle("on", listening);
+  if (listening) (meter.firstElementChild as HTMLElement).style.width = `${Math.round(micLevel * 100)}%`;
+  requestAnimationFrame(meterLoop);
+}
+meterLoop();
 
-// The window is exactly as tall as what's showing, so it never blocks clicks below it.
-if (inApp()) {
-  new ResizeObserver(() => void setBarHeight(Math.ceil(root.getBoundingClientRect().height)).catch(() => {})).observe(root);
+// --- explanation boxes ------------------------------------------------------------------
+// Everything sent to the boards goes through one ordered chain, so a page break (which may
+// have to open box 2) can't overtake the drawings queued before it.
+let boxChain: Promise<string> = Promise.resolve("board");
+let boxNo: 1 | 2 = 1;
+let boxesUsed = 0;
+
+function toBox(event: string, payload?: unknown): void {
+  if (!inApp()) return;
+  boxChain = boxChain.then(async (label) => {
+    await emitTo(label, event, payload).catch(() => {});
+    return label;
+  });
+}
+function newBox(title: string, first: boolean): void {
+  if (!inApp()) return;
+  boxNo = first ? 1 : boxNo === 1 ? 2 : 1;
+  boxesUsed = first ? 1 : boxesUsed + 1;
+  const n = boxNo;
+  boxChain = boxChain.then(async () => {
+    const label = await openBoard(n).catch(() => "board");
+    await emitTo(label, "board:reset", { title }).catch(() => {});
+    return label;
+  });
+}
+
+function setDeeper(available: boolean, running = false): void {
+  deeperBtn.disabled = !available || running;
+  deeperBtn.title = running ? "Thinking deeper…" : "Go deeper (Sonnet thinks it through)";
+  toBox("board:deep", { available, running });
 }
 
 function setWatching(on: boolean): void {
@@ -63,163 +114,178 @@ function setWatching(on: boolean): void {
   eyeBtn.setAttribute("aria-pressed", String(on));
   eyeBtn.title = on ? "Watching your screen. Click to stop." : "Watch my screen";
 }
-
 async function ensureWatching(): Promise<void> {
   if (watching) return;
   try {
     await startWatch();
     setWatching(true);
   } catch (e) {
-    showCard(`Couldn't start watching the screen: ${(e as Error).message}`, "", true);
+    show(`Couldn't start watching the screen: ${(e as Error).message}`, "", true);
   }
 }
 
-function setDeeper(available: boolean, running = false): void {
-  canGoDeeper = available;
-  deeperBtn.hidden = !available && !running;
-  deeperBtn.disabled = running;
-  deeperBtn.textContent = running ? "✦ Thinking…" : "✦ Deeper";
-  void board("board:deep", { available, running });
-}
-
-// --- asking ----------------------------------------------------------------------
+// --- asking --------------------------------------------------------------------------------
 function cancel(): void {
   gen++;
   inflight?.abort();
   inflight = null;
-  stopSpeaking();
+  choreo?.stop();
+  choreo = null;
+  speaker.stop();
 }
 
 async function ask(question: string, deep = false): Promise<void> {
   question = question.trim();
   if (!question) return;
-  if (!keySaved) {
-    openSettings("Add your Anthropic API key to start.");
-    return;
-  }
+  if (!keySaved) return openSettings("Add your Anthropic API key to start.");
   cancel();
   const my = gen;
   const ctl = new AbortController();
   inflight = ctl;
-  askInput.value = "";
+  askForm.hidden = true;
   setDeeper(false, deep);
   setOrb("thinking");
-  showCard(deep ? "Thinking it through…" : "…", deep ? `${settings.deepModel}` : watching ? "looking at your screen" : "");
+  show(deep ? "Thinking it through…" : `“${question}”`, deep ? settings.deepModel : watching ? "looking at your screen…" : "thinking…");
+  if (!deep) newBox("…", true);
+  toBox("board:status", { text: deep ? "thinking deeper…" : "thinking…", kind: "thinking" });
 
-  if (!deep) {
-    void showBoard().catch(() => {});
-    await board("board:reset", { title: "" });
-  }
-  await board("board:status", { text: deep ? "thinking deeper…" : "thinking…", kind: "thinking" });
+  const c = new Choreographer(
+    speaker,
+    (cmds, ms) => toBox("board:play", { cmds, ms }),
+    () => performance.now(),
+    (title) => newBox(title, false),
+    (text) => {
+      if (my !== gen) return;
+      setOrb("speaking");
+      show(text, deep ? "going deeper" : "");
+    },
+    () => {
+      if (my !== gen) return;
+      setOrb("idle");
+      hideSoon();
+    },
+  );
+  choreo = c;
 
-  const body = buildRequest({ question, history, settings, deep });
-  let spokeAny = false;
+  let first = true;
   try {
     const res = await runAnswer({
-      body,
+      body: buildRequest({ question, history, settings, deep }),
       frames: watching,
       stream: askStream,
       signal: ctl.signal,
-      onThinking: () => my === gen && void board("board:status", { text: "thinking…", kind: "thinking" }),
       onCmd: (cmd) => {
         if (my !== gen) return;
-        if (cmd.k === "title") void board("board:title", cmd.t);
-        else if (cmd.k === "say") {
-          if (!spokeAny) {
-            spokeAny = true;
-            void board("board:status", { text: "explaining", kind: "live" });
-          }
-          say(
-            cmd.t,
-            settings.rate,
-            () => {
-              if (my !== gen) return;
-              setOrb("speaking");
-              showCard(cmd.t, deep ? "going deeper" : "");
-            },
-            () => {
-              if (my === gen && !speaking()) {
-                setOrb("idle");
-                hideCardSoon();
-              }
-            },
-          );
-        } else void board("board:cmd", cmd);
+        if (first) {
+          first = false;
+          toBox("board:status", { text: "explaining", kind: "live" });
+        }
+        if (cmd.k === "title") toBox("board:title", cmd.t);
+        else if (cmd.k === "say") c.say(cmd.t);
+        else if (cmd.k === "page") {
+          if (boxesUsed < 4) c.page(cmd.t || "…");
+        } else c.draw(cmd);
       },
     });
     if (my !== gen) return;
+    c.finish();
     history.push({ role: "user", text: question }, { role: "assistant", text: res.raw });
     history = history.slice(-12);
-    const first = res.firstMs !== null ? `${(res.firstMs / 1000).toFixed(1)}s to first stroke` : "";
-    void board("board:status", { text: first, kind: "done" });
-    statusEl.textContent = first;
+    const t = res.firstMs !== null ? `${(res.firstMs / 1000).toFixed(1)}s to first line` : "";
+    toBox("board:status", { text: t, kind: "done" });
     setDeeper(true);
-    if (!speaking()) {
+    if (!speaker.speaking) {
       setOrb("idle");
-      hideCardSoon();
+      hideSoon();
     }
   } catch (e) {
     if (my !== gen || (e as Error).name === "AbortError") return;
     setOrb("error");
-    showCard((e as Error).message, "", true);
-    void board("board:status", { text: "error", kind: "error" });
-    setDeeper(canGoDeeper && history.length > 0);
+    show((e as Error).message, "", true);
+    toBox("board:status", { text: "error", kind: "error" });
+    setDeeper(history.length > 0);
+    window.setTimeout(() => orb.mode === "error" && setOrb("idle"), 4000);
   } finally {
     if (inflight === ctl) inflight = null;
   }
 }
 
 function goDeeper(): void {
-  if (!history.length) return;
-  void ask(DEEPER_PROMPT, true);
+  if (history.length) void ask(DEEPER_PROMPT, true);
 }
 
-// --- talking ----------------------------------------------------------------------
-let listening: ReturnType<typeof listen> | null = null;
-
-async function toggleMic(): Promise<void> {
+// --- talking --------------------------------------------------------------------------------
+/** Record a question and ask it. Watching the screen starts at the same moment. */
+async function talk(): Promise<void> {
   if (listening) {
-    listening.stop();
+    mic.endQuestion();
     return;
   }
   cancel();
-  // Watching starts the moment you press the mic, so ARS sees what you're about to ask about.
-  await ensureWatching();
-  if (!sttSupported()) {
-    showCard("Speech recognition isn't available in this window. Type your question instead; I'm watching your screen.", "", true);
-    askInput.focus();
-    return;
-  }
+  speaker.unlock();
+  void ensureWatching();
+  listening = true;
+  setOrb("listening");
+  show("Listening…", watching ? "watching your screen" : "");
   try {
-    micBtn.classList.add("live");
-    setOrb("listening");
-    showCard("Listening…", "watching your screen");
-    listening = listen((t) => {
-      askInput.value = t;
-      caption.textContent = t;
-    });
-    const text = await listening.done;
-    listening = null;
-    micBtn.classList.remove("live");
-    if (text.trim()) await ask(text);
-    else {
+    const text = await mic.listenQuestion();
+    listening = false;
+    if (!text) {
       setOrb("idle");
-      card.hidden = true;
+      show("I didn't catch that.", "click the orb or say “Hey ARS” to try again");
+      hideSoon(3000);
+      return;
     }
+    await ask(text);
   } catch (e) {
-    listening = null;
-    micBtn.classList.remove("live");
+    listening = false;
     setOrb("error");
-    showCard((e as Error).message, "", true);
+    show((e as Error).message, "", true);
+    window.setTimeout(() => orb.mode === "error" && setOrb("idle"), 4000);
   }
 }
 
-// --- wiring ------------------------------------------------------------------------
-$("ask-form").addEventListener("submit", (e) => {
-  e.preventDefault();
-  void ask(askInput.value);
+mic.onWake = (rest) => {
+  if (listening) return;
+  void ensureWatching();
+  if (rest.split(/\s+/).filter(Boolean).length >= 3) void ask(rest); // "Hey ARS, what is…" in one go
+  else void talk();
+};
+
+// Click the orb to talk; drag it to move; right-click to type.
+const orbCanvas = $<HTMLCanvasElement>("orb");
+let down: { x: number; y: number } | null = null;
+orbCanvas.addEventListener("pointerdown", (e) => {
+  if (e.button === 0) down = { x: e.screenX, y: e.screenY };
 });
-micBtn.addEventListener("click", () => void toggleMic());
+orbCanvas.addEventListener("pointermove", (e) => {
+  if (down && Math.hypot(e.screenX - down.x, e.screenY - down.y) > 5) {
+    down = null;
+    if (inApp()) void getCurrentWindow().startDragging();
+  }
+});
+orbCanvas.addEventListener("pointerup", (e) => {
+  if (down && e.button === 0) void talk();
+  down = null;
+});
+orbCanvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  openTyping();
+});
+
+function openTyping(): void {
+  settingsForm.hidden = true;
+  askForm.hidden = false;
+  askInput.focus();
+}
+$("type-btn").addEventListener("click", () => (askForm.hidden ? openTyping() : (askForm.hidden = true)));
+askForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  speaker.unlock();
+  const q = askInput.value;
+  askInput.value = "";
+  void ask(q);
+});
 eyeBtn.addEventListener("click", async () => {
   if (watching) {
     await stopWatch().catch(() => {});
@@ -230,19 +296,19 @@ deeperBtn.addEventListener("click", goDeeper);
 $("close").addEventListener("click", () => void quitApp());
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    if (!settingsForm.hidden) closeSettings();
-    else {
-      listening?.cancel();
-      cancel();
-      setOrb("idle");
-      card.hidden = true;
-    }
+  if (e.key !== "Escape") return;
+  if (!settingsForm.hidden) closeSettings();
+  else if (!askForm.hidden) askForm.hidden = true;
+  else {
+    mic.cancelQuestion();
+    cancel();
+    setOrb("idle");
+    bubble.hidden = true;
   }
 });
 
 if (inApp()) {
-  void onEvent("ars-hotkey", () => void toggleMic());
+  void onEvent("ars-hotkey", () => void talk());
   void onEvent("ars:deeper", goDeeper);
   void onEvent("ars:cancel", () => {
     cancel();
@@ -250,14 +316,16 @@ if (inApp()) {
   });
   void onEvent<string>("ars-watch", (e) => {
     setWatching(false);
-    showCard(e.payload, "", true);
+    show(e.payload, "", true);
   });
 }
 
-// --- settings ------------------------------------------------------------------------
+// --- settings ---------------------------------------------------------------------------------
 const keyInput = $<HTMLInputElement>("api-key");
 const keyStatus = $("key-status");
 const removeKeyBtn = $<HTMLButtonElement>("remove-key");
+const voiceSel = $<HTMLSelectElement>("voice");
+for (const v of VOICES) voiceSel.append(new Option(v.name, v.id));
 
 function renderKeyState(): void {
   keyStatus.textContent = keySaved
@@ -273,11 +341,13 @@ function openSettings(message?: string): void {
   $<HTMLInputElement>("deep-model").value = settings.deepModel;
   $<HTMLSelectElement>("mode").value = settings.mode;
   $<HTMLInputElement>("rate").value = String(settings.rate);
+  $<HTMLInputElement>("wake").checked = settings.wake;
+  voiceSel.value = settings.voice;
   renderKeyState();
   if (message) keyStatus.textContent = message;
-  card.hidden = true;
+  bubble.hidden = true;
+  askForm.hidden = true;
   settingsForm.hidden = false;
-  keyInput.focus();
 }
 function closeSettings(): void {
   keyInput.value = "";
@@ -286,6 +356,13 @@ function closeSettings(): void {
 
 $("settings-btn").addEventListener("click", () => (settingsForm.hidden ? openSettings() : closeSettings()));
 $("cancel-settings").addEventListener("click", closeSettings);
+$("test-voice").addEventListener("click", () => {
+  speaker.unlock();
+  speaker.stop();
+  speaker.voice = voiceSel.value;
+  speaker.speed = Number($<HTMLInputElement>("rate").value) || 1;
+  speaker.say("Good afternoon. Ask me anything, and I'll draw it for you.", () => setOrb("speaking"), () => setOrb("idle"));
+});
 removeKeyBtn.addEventListener("click", async () => {
   try {
     await clearApiKey();
@@ -312,17 +389,60 @@ settingsForm.addEventListener("submit", async (e) => {
     deepModel: $<HTMLInputElement>("deep-model").value.trim() || settings.deepModel,
     mode: $<HTMLSelectElement>("mode").value as Mode,
     rate: Number($<HTMLInputElement>("rate").value) || 1,
+    voice: voiceSel.value,
+    wake: $<HTMLInputElement>("wake").checked,
   };
   saveSettings(settings);
+  speaker.voice = settings.voice;
+  speaker.speed = settings.rate;
+  mic.wakeEnabled = settings.wake;
+  if (settings.wake) void startMic();
   closeSettings();
 });
 
-// --- start ------------------------------------------------------------------------------
+// --- start ------------------------------------------------------------------------------------
+async function startMic(): Promise<void> {
+  try {
+    await mic.start();
+  } catch (e) {
+    show(`Microphone unavailable: ${(e as Error).message}. You can still type (right-click the orb).`, "", true);
+  }
+}
+
+let voiceReady = false;
+let earsReady = false;
+function readyCheck(): void {
+  if (voiceReady && earsReady && orb.mode === "loading") {
+    setOrb("idle");
+    if (keySaved) {
+      show(settings.wake ? "Ready. Click me, or say “Hey ARS”." : "Ready. Click me to talk.");
+      hideSoon(4000);
+    }
+  }
+}
+speaker.onState = (s, detail) => {
+  if (s === "ready" || s === "fallback") {
+    voiceReady = true;
+    if (s === "fallback") console.warn("Kokoro voice unavailable, using Windows voices:", detail);
+    readyCheck();
+  }
+};
+mic.onAsrState = (ok, detail) => {
+  earsReady = true;
+  if (!ok) {
+    show(`Speech recognition couldn't start (${detail}). Right-click the orb to type instead.`, "", true);
+    mic.wakeEnabled = false;
+  }
+  readyCheck();
+};
+
 void (async () => {
+  setOrb("loading");
+  speaker.load();
+  mic.loadRecognizer();
   try {
     if (await migrateLegacyKey(localStorage, setApiKey)) {
-      showCard("Moved your API key into Windows Credential Manager and removed it from app storage.");
-      hideCardSoon(5000);
+      show("Moved your API key into Windows Credential Manager and removed it from app storage.");
     }
   } catch {
     /* not in the desktop app: nothing to migrate */
@@ -333,4 +453,6 @@ void (async () => {
     keySaved = false;
   }
   if (!keySaved) openSettings("Welcome to ARS. Add your Anthropic API key to begin.");
+  else show("Warming up my voice…", "first start takes a few seconds");
+  if (settings.wake) void startMic();
 })();

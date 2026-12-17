@@ -30,14 +30,27 @@ describe("parseLine", () => {
       k: "rect", p: [0, 0, 100, 50], c: "blue", w: 5, fill: true,
     });
     expect(parseLine('DRAW {"k":"path","d":[[0,0],[10,10],[20,0]]}')).toEqual({
-      k: "path", d: [[0, 0], [10, 10], [20, 0]], c: "mint", w: 3,
+      k: "path", d: [[0, 0], [10, 10], [20, 0]], c: "orange", w: 3,
     });
     expect(parseLine('DRAW {"k":"clear"}')).toEqual({ k: "clear" });
   });
 
+  it("parses boxes, curves, dashes and page breaks", () => {
+    expect(parseLine('DRAW {"k":"box","p":[10,20,200,80],"t":"Kernel","c":"amber","fill":true}')).toEqual({
+      k: "box", p: [10, 20, 200, 80], t: "Kernel", c: "amber", w: 3, s: 22, fill: true,
+    });
+    expect(parseLine('DRAW {"k":"curve","p":[0,0,50,-40,100,0],"head":true,"dash":true}')).toEqual({
+      k: "curve", p: [0, 0, 50, -40, 100, 0], c: "orange", w: 3, head: true, dash: true,
+    });
+    expect(parseLine('DRAW {"k":"line","p":[0,0,9,9],"dash":true}')).toMatchObject({ dash: true });
+    expect(parseLine('PAGE How it is stored')).toEqual({ k: "page", t: "How it is stored" });
+    expect(parseLine('DRAW {"k":"page","t":"Next"}')).toEqual({ k: "page", t: "Next" });
+    expect(parseLine('DRAW {"k":"box","p":[1,2,3,4]}')).toEqual({ k: "box", p: [1, 2, 3, 4], t: "", c: "orange", w: 3, s: 22 });
+  });
+
   it("clamps and cleans untrusted values", () => {
-    const big = parseLine('DRAW {"k":"line","p":[-9999,5,99999,"x"],"c":"hotpink","w":400}');
-    expect(big).toEqual({ k: "line", p: [-50, 5, 1050, 0], c: "mint", w: 12 });
+    const big = parseLine('DRAW {"k":"line","p":[-9999,5,99999,"x"],"c":"mint","w":400}');
+    expect(big).toEqual({ k: "line", p: [-50, 5, 1050, 0], c: "orange", w: 12 });
     const t = parseLine(`DRAW {"k":"text","p":[1,2],"t":"${"x".repeat(300)}","s":999}`);
     expect(t && t.k === "text" && t.t.length).toBe(80);
     expect(t && t.k === "text" && t.s).toBe(64);

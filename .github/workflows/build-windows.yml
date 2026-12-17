@@ -28,6 +28,9 @@ jobs:
       - run: npm run check:no-fs
       - run: npm test
       - run: npm run build
+      # The voice and speech models, end to end: Kokoro speaks, Moonshine transcribes.
+      - run: npm run models
+      - run: npm run test:voice
 
   windows:
     needs: web
@@ -52,6 +55,7 @@ jobs:
         with: { workspaces: src-tauri }
       - run: npm ci
       - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npm run models
       - run: npx tauri build
       - uses: actions/upload-artifact@v4
         with:

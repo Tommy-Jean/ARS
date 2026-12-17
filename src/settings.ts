@@ -1,4 +1,6 @@
 import { DEEP_MODEL, FAST_MODEL } from "./prompt";
+
+const VOICE_IDS = ["bm_george", "bm_fable", "bf_emma", "af_heart"];
 import type { Settings } from "./types";
 
 const KEY = "ars.settings.v1";
@@ -24,12 +26,14 @@ export function loadSettings(store: StorageLike = localStorage): Settings {
     deepModel: str(s.deepModel, DEEP_MODEL),
     rate: typeof s.rate === "number" && s.rate > 0 ? s.rate : 1,
     mode: s.mode === "ideas" ? "ideas" : "teach",
+    voice: VOICE_IDS.includes(s.voice as string) ? (s.voice as string) : "bm_george",
+    wake: s.wake !== false,
   };
 }
 
 /** Saves models, style and voice speed only. The API key never goes into web storage. */
 export function saveSettings(s: Settings, store: StorageLike = localStorage): void {
-  store.setItem(KEY, JSON.stringify({ fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode }));
+  store.setItem(KEY, JSON.stringify({ fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode, voice: s.voice, wake: s.wake }));
 }
 
 /**

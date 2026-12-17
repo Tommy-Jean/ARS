@@ -20,11 +20,30 @@ type Store = Box<dyn secret::SecretStore>;
 const FRAME_EDGE: u32 = 1280;
 const FRAME_QUALITY: u8 = 70;
 const FRAME_EVERY: Duration = Duration::from_millis(1000);
-const BAR_WIDTH: f64 = 640.0;
+const BAR_WIDTH: f64 = 150.0;
+const BOARD_W: f64 = 860.0;
+/// Speech can start without a click (after "Hey ARS"). Same value as tauri.conf.json.
+const BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
+const BOARD_H: f64 = 560.0;
 
-/// Capture the primary display as a downscaled JPEG. ARS's own windows are excluded
-/// from capture (contentProtected), so it never sees itself.
-fn grab_jpeg(max_edge: u32, quality: u8) -> Result<Vec<u8>, String> {
+/// Where ARS's own windows are (physical pixels, desktop coordinates), so they can be
+/// blanked out of its screen frames. ARS stays visible to your recordings and screen
+/// shares; it just doesn't look at itself.
+fn own_window_rects(app: &AppHandle) -> Vec<(i32, i32, u32, u32)> {
+    app.webview_windows()
+        .values()
+        .filter(|w| w.is_visible().unwrap_or(false))
+        .filter_map(|w| {
+            let p = w.outer_position().ok()?;
+            let s = w.outer_size().ok()?;
+            Some((p.x, p.y, s.width, s.height))
+        })
+        .collect()
+}
+
+/// Capture the primary display as a downscaled JPEG, with `hide` rectangles blanked out.
+fn grab_jpeg(max_edge: u32, quality: u8, hide: &[(i32, i32, u32, u32)]) -> Result<Vec<u8>, String> {
     let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
     // Primary display only: never sweep up other screens.
     let monitor = monitors
@@ -32,7 +51,22 @@ fn grab_jpeg(max_edge: u32, quality: u8) -> Result<Vec<u8>, String> {
         .find(|m| m.is_primary().unwrap_or(false))
         .or_else(|| monitors.first())
         .ok_or("no monitor found")?;
-    let rgba = monitor.capture_image().map_err(|e| e.to_string())?;
+    let mut rgba = monitor.capture_image().map_err(|e| e.to_string())?;
+    let mon = (
+        monitor.x().unwrap_or(0),
+        monitor.y().unwrap_or(0),
+        rgba.width(),
+        rgba.height(),
+    );
+    for &r in hide {
+        if let Some((x, y, w, h)) = watch::clip_rect(r, mon) {
+            for py in y..y + h {
+                for px in x..x + w {
+                    rgba.put_pixel(px, py, image::Rgba([16, 12, 10, 255]));
+                }
+            }
+        }
+    }
     let mut img = DynamicImage::ImageRgba8(rgba);
     let longest = img.width().max(img.height());
     if longest > max_edge {
@@ -77,7 +111,7 @@ fn start_watch(app: AppHandle, w: State<Watch>) -> Result<(), String> {
         let mut failures = 0;
         while on.load(Ordering::SeqCst) {
             let started = Instant::now();
-            match grab_jpeg(FRAME_EDGE, FRAME_QUALITY) {
+            match grab_jpeg(FRAME_EDGE, FRAME_QUALITY, &own_window_rects(&app)) {
                 Ok(jpeg) => {
                     failures = 0;
                     let frame = watch::Frame {
@@ -211,20 +245,63 @@ fn show_board(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Hide every explanation box.
 #[tauri::command]
 fn hide_board(app: AppHandle) -> Result<(), String> {
-    match app.get_webview_window("board") {
-        Some(b) => b.hide().map_err(|e| e.to_string()),
-        None => Ok(()),
+    for label in ["board", "board-2"] {
+        if let Some(b) = app.get_webview_window(label) {
+            b.hide().map_err(|e| e.to_string())?;
+        }
     }
+    Ok(())
 }
 
-/// The bar grows to show captions or settings, and shrinks back so it never covers more than it needs.
+/// The orb window is exactly as big as what it shows (orb, bubble, settings), so it
+/// never blocks clicks on the apps behind it.
 #[tauri::command]
-fn set_bar_height(app: AppHandle, height: f64) -> Result<(), String> {
+fn set_bar_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
     let bar = app.get_webview_window("main").ok_or("main window missing")?;
-    bar.set_size(LogicalSize::new(BAR_WIDTH, height.clamp(60.0, 720.0)))
+    bar.set_size(LogicalSize::new(width.clamp(80.0, 900.0), height.clamp(80.0, 900.0)))
         .map_err(|e| e.to_string())
+}
+
+/// Show explanation box `n` (1 or 2). Box 2 is created on first use and sits to the
+/// left of box 1, so a long explanation can spill onto a second page.
+#[tauri::command]
+fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
+    if n <= 1 {
+        show_board(app)?;
+        return Ok("board".into());
+    }
+    let label = "board-2";
+    let first = app.get_webview_window("board").ok_or("board window missing")?;
+    let win = match app.get_webview_window(label) {
+        Some(w) => w,
+        None => tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App("board.html".into()))
+            .title("ARS board 2")
+            .inner_size(BOARD_W, BOARD_H)
+            .min_inner_size(480.0, 320.0)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .disable_drag_drop_handler()
+            // Must match the other windows (see tauri.conf.json): one shared WebView2 environment.
+            .additional_browser_args(BROWSER_ARGS)
+            .build()
+            .map_err(|e| e.to_string())?,
+    };
+    if !win.is_visible().unwrap_or(false) {
+        if let (Ok(p), Ok(s)) = (first.outer_position(), win.outer_size()) {
+            let gap = first.scale_factor().map(|k| (16.0 * k) as i32).unwrap_or(16);
+            let _ = win.set_position(PhysicalPosition::new((p.x - s.width as i32 - gap).max(0), p.y));
+        }
+        win.show().map_err(|e| e.to_string())?;
+    }
+    Ok(label.into())
 }
 
 #[tauri::command]
@@ -238,7 +315,7 @@ fn place_bar(app: &AppHandle) {
         let scale = m.scale_factor();
         let width = (BAR_WIDTH * scale) as i32;
         let x = m.position().x + (m.size().width as i32 - width) / 2;
-        let y = m.position().y + (14.0 * scale) as i32;
+        let y = m.position().y + (18.0 * scale) as i32;
         let _ = bar.set_position(PhysicalPosition::new(x, y));
     }
 }
@@ -307,8 +384,9 @@ pub fn run() {
             start_watch,
             stop_watch,
             show_board,
+            open_board,
             hide_board,
-            set_bar_height,
+            set_bar_size,
             quit_app
         ])
         .run(tauri::generate_context!())
