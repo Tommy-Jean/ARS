@@ -31,6 +31,7 @@ The board is 1000 wide and 600 tall, origin top-left, dark background. DRAW obje
 Timing: the shapes after a SAY are drawn WHILE that sentence is spoken, at the pace of the voice. So:
 - Every SAY is followed by 1-4 DRAW lines that add something NEW: exactly what that sentence talks about. Never two SAY lines in a row. Never redraw a shape.
 - Keep sentences short (8-20 words) so the drawing keeps up with the words, from the first sentence to the last.
+- Make the very first SAY extra short (4-8 words): it is spoken while the rest is still being written.
 
 Layout:
 - Plan the whole picture before the first line. Flow left to right or top to bottom, leave 20-40 px gaps, nothing overlaps, stay inside x 30-970 and y 40-570.

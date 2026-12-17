@@ -8,10 +8,6 @@ export function matchWake(transcript: string): { wake: boolean; rest: string } {
   const t = transcript.replace(/\./g, " ").replace(/\s+/g, " ").trim();
   const m = WAKE.exec(t);
   if (!m) return { wake: false, rest: "" };
-  // Keep the question as said, minus the leading punctuation.
-  const original = transcript.trim();
-  const restLen = m[1].length;
-  let rest = restLen ? original.slice(original.length - restLen) : "";
-  rest = rest.replace(/^[\s,.!?:;-]+/, "").trim();
-  return { wake: true, rest };
+  // The question said in the same breath, minus leading punctuation.
+  return { wake: true, rest: m[1].replace(/^[\s,!?:;-]+/, "").trim() };
 }

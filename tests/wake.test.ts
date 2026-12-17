@@ -11,6 +11,9 @@ describe("matchWake", () => {
   it("returns the question said in the same breath", () => {
     expect(matchWake("Hey ARS, what is a mutex?")).toEqual({ wake: true, rest: "what is a mutex?" });
     expect(matchWake("Hey ARS.")).toEqual({ wake: true, rest: "" });
+    // seen in CI: Moonshine hearing "Hey A R S, explain recursion."
+    expect(matchWake("Hey rs, explain recursion.")).toEqual({ wake: true, rest: "explain recursion" });
+    expect(matchWake("Hey, ours, what is a mutex?")).toEqual({ wake: true, rest: "what is a mutex?" });
   });
 
   it("does not wake on ordinary speech", () => {
