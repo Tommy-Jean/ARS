@@ -3,6 +3,8 @@
 // can draw at the pace of the voice. Falls back to Windows' built-in voices.
 import type { Voice } from "./choreo";
 
+const TTS_MODEL = "onnx-community/Kokoro-82M-v1.0-ONNX";
+
 export const VOICES = [
   { id: "bm_george", name: "George · British, calm (default)" },
   { id: "bm_fable", name: "Fable · British, lighter" },
@@ -34,7 +36,6 @@ export class Speaker implements Voice {
   stats: { loadMs?: number; warmMs?: number; lastGenMs?: number; threads?: boolean; error?: string } = {};
   log: string[] = [];
 
-  private worker: Worker | null = null;
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private queue: Item[] = [];
@@ -42,54 +43,65 @@ export class Speaker implements Voice {
   private nextId = 1;
   private scratch = new Float32Array(1024);
 
+  /** Kokoro: phonemes and voice style here, the model itself runs natively in the app (Rust). */
+  private tts: { generate(text: string, o: { voice: string; speed: number }): Promise<{ audio: Float32Array; sampling_rate: number }> } | null = null;
+  private chain: Promise<void> = Promise.resolve();
+
   load(): void {
-    try {
-      this.worker = new Worker(new URL("./tts.worker.ts", import.meta.url), { type: "module" });
-    } catch (e) {
-      this.fallback(String(e));
-      return;
-    }
     const giveUp = window.setTimeout(
       () => this.state === "loading" && this.fallback(`the voice didn't load within ${LOAD_TIMEOUT_MS / 1000} s`),
       LOAD_TIMEOUT_MS,
     );
-    this.worker.onmessage = (e: MessageEvent) => {
-      const m = e.data;
-      if (m.type === "log") {
-        this.log.push(`voice ${m.line}`);
-      } else if (m.type === "progress") {
-        if (this.state === "loading") this.onState("loading", `${m.pct}%`);
-      } else if (m.type === "ready") {
+    void (async () => {
+      const t0 = performance.now();
+      try {
+        if (!("__TAURI_INTERNALS__" in window)) throw new Error("the natural voice runs in the desktop app");
+        const { invoke } = await import("@tauri-apps/api/core");
+        if (!(await invoke<boolean>("tts_available"))) throw new Error("the voice model isn't in this build");
+        const [{ KokoroTTS }, { AutoTokenizer }, { useLocalModels }] = await Promise.all([
+          import("kokoro-js"),
+          import("@huggingface/transformers"),
+          import("./local-models"),
+        ]);
+        useLocalModels({ blockOtherHosts: false });
+        const tokenizer = await AutoTokenizer.from_pretrained(TTS_MODEL);
+        this.log.push(`voice ${Math.round(performance.now())} ms: phonemes and tokenizer ready`);
+        // Kokoro's own pipeline, with the model call handed to the app's native ONNX Runtime.
+        const native = async (inputs: { input_ids: { data: BigInt64Array }; style: { data: Float32Array }; speed: { data: Float32Array } }) => {
+          const buf = await invoke<ArrayBuffer>("tts_run", {
+            ids: Array.from(inputs.input_ids.data, Number),
+            style: Array.from(inputs.style.data),
+            speed: inputs.speed.data[0],
+          });
+          return { waveform: { data: new Float32Array(buf) } };
+        };
+        const Ctor = KokoroTTS as unknown as new (model: unknown, tokenizer: unknown) => NonNullable<Speaker["tts"]>;
+        this.tts = new Ctor(native, tokenizer);
+        const warmMs = await invoke<number>("tts_warm");
+        this.log.push(`voice ${Math.round(performance.now())} ms: native model ready (${warmMs} ms)`);
         clearTimeout(giveUp);
         if (this.state === "fallback") return;
         this.state = "ready";
-        this.stats = { ...this.stats, loadMs: m.loadMs, warmMs: m.warmMs, threads: m.threads };
+        this.stats = { ...this.stats, loadMs: Math.round(performance.now() - t0), warmMs, threads: true };
         this.onState("ready");
-      } else if (m.type === "error") {
+      } catch (e) {
         clearTimeout(giveUp);
-        this.fallback(m.error);
-      } else if (m.type === "audio") {
-        this.stats.lastGenMs = m.genMs;
-        const item = this.queue.find((i) => i.id === m.id);
-        if (item && !item.failed) {
-          clearTimeout(item.watchdog);
-          const ctx = this.audio();
-          const buf = ctx.createBuffer(1, m.samples.length, m.rate);
-          buf.copyToChannel(m.samples, 0);
-          item.buffer = buf;
-          this.pump();
-        }
-      } else if (m.type === "audio-error") {
-        const item = this.queue.find((i) => i.id === m.id);
-        if (item) {
-          item.failed = true;
-          this.pump();
-        }
+        this.fallback(e instanceof Error ? e.message : String(e));
       }
-    };
-    this.worker.onerror = (e) => this.fallback(e.message || "the voice worker failed to start");
-    this.worker.onmessageerror = () => this.fallback("the voice worker sent an unreadable message");
-    this.worker.postMessage({ type: "load" });
+    })();
+  }
+
+  /** Generate sentences one at a time, in order (the next one while the current one plays). */
+  private generate(text: string): Promise<{ samples: Float32Array; rate: number; genMs: number }> {
+    const run = this.chain.then(async () => {
+      const t0 = performance.now();
+      const out = await this.tts!.generate(text, { voice: this.voice, speed: this.speed });
+      const genMs = Math.round(performance.now() - t0);
+      this.stats.lastGenMs = genMs;
+      return { samples: out.audio, rate: out.sampling_rate, genMs };
+    });
+    this.chain = run.then(() => undefined, () => undefined);
+    return run;
   }
 
   private fallback(detail: string): void {
@@ -97,8 +109,6 @@ export class Speaker implements Voice {
     console.warn("ARS voice: using Windows voices:", detail);
     this.stats.error = detail;
     this.state = "fallback";
-    this.worker?.terminate();
-    this.worker = null;
     this.onState("fallback", detail);
     for (const i of this.queue) if (!i.buffer) i.failed = true;
     this.pump();
@@ -123,9 +133,22 @@ export class Speaker implements Voice {
   say(text: string, onStart: (ms: number) => void, onEnd: () => void): void {
     const item: Item = { id: this.nextId++, text, onStart, onEnd };
     this.queue.push(item);
-    // Only use the local voice once it's ready: an answer must never wait on it loading.
-    if (this.worker && this.state === "ready") {
-      this.worker.postMessage({ type: "speak", id: item.id, text, voice: this.voice, speed: this.speed });
+    // Only use the natural voice once it's ready: an answer must never wait on it loading.
+    if (this.tts && this.state === "ready") {
+      this.generate(text).then(
+        (a) => {
+          if (item.failed || !this.queue.includes(item)) return;
+          clearTimeout(item.watchdog);
+          const buf = this.audio().createBuffer(1, a.samples.length, a.rate);
+          buf.copyToChannel(a.samples as Float32Array<ArrayBuffer>, 0);
+          item.buffer = buf;
+          this.pump();
+        },
+        () => {
+          item.failed = true;
+          this.pump();
+        },
+      );
     } else item.failed = true;
     this.pump();
   }
@@ -197,24 +220,8 @@ export class Speaker implements Voice {
 
   /** Generate one sentence without playing it (the voice check). */
   synthesize(text: string): Promise<{ samples: Float32Array; rate: number; genMs: number }> {
-    const w = this.worker;
-    if (!w || this.state !== "ready") return Promise.reject(new Error(`the local voice is ${this.state}`));
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        w.removeEventListener("message", on);
-        reject(new Error("the voice took over 20 s for one sentence"));
-      }, 20_000);
-      const on = (e: MessageEvent) => {
-        if (e.data.id !== id) return;
-        clearTimeout(timer);
-        w.removeEventListener("message", on);
-        if (e.data.type === "audio") resolve({ samples: e.data.samples, rate: e.data.rate, genMs: e.data.genMs });
-        else reject(new Error(e.data.error));
-      };
-      w.addEventListener("message", on);
-      w.postMessage({ type: "speak", id, text, voice: this.voice, speed: this.speed });
-    });
+    if (!this.tts || this.state !== "ready") return Promise.reject(new Error(`the natural voice is ${this.state}`));
+    return this.generate(text);
   }
 
   stop(): void {

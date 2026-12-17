@@ -57,7 +57,8 @@ try {
     failed = true;
   } else {
     console.log("voice check:\n" + (await page.evaluate(() => window.__ars.voiceCheck())));
-    if (expectReady && (st.voice !== "ready" || !st.ears)) failed = true;
+    // The natural voice runs natively in the app (Rust), so in a plain browser only the ears are checked.
+    if (expectReady && !st.ears) failed = true;
   }
   await browser.close();
 } finally {

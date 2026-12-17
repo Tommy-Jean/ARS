@@ -6,3 +6,4 @@ src-tauri/gen/
 .env
 public/models/
 public/ort/
+src-tauri/models/

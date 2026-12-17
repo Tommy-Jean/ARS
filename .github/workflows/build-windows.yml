@@ -60,8 +60,9 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with: { workspaces: src-tauri }
       - run: npm ci
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
       - run: npm run models
+      # With the voice model present, this also checks the native voice speaks faster than real time.
+      - run: cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
       # Same check in Microsoft Edge, the engine behind ARS's window on Windows.
       - run: npm run build
       - name: Voice check in Edge (WebView2 engine)

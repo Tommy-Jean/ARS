@@ -6,7 +6,7 @@ const fail = (error: string) => postMessage({ type: "error", error });
 self.addEventListener("error", (e) => fail(`speech worker: ${e.message}`));
 self.addEventListener("unhandledrejection", (e) => fail(`speech worker: ${String(e.reason)}`));
 
-useLocalModels();
+useLocalModels({ blockOtherHosts: true });
 
 export const ASR_MODEL = "onnx-community/moonshine-base-ONNX";
 type Asr = (audio: Float32Array) => Promise<unknown>;

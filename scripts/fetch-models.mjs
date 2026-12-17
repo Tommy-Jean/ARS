@@ -9,8 +9,9 @@ const require = createRequire(import.meta.url);
 const OUT = "public/models";
 const HF = "https://huggingface.co";
 
+// Small files the webview needs (tokenizers, configs) and the speech recognizer, which runs in the webview.
 const MODELS = {
-  "onnx-community/Kokoro-82M-v1.0-ONNX": ["config.json", "tokenizer.json", "tokenizer_config.json", "onnx/model_quantized.onnx"],
+  "onnx-community/Kokoro-82M-v1.0-ONNX": ["config.json", "tokenizer.json", "tokenizer_config.json"],
   "onnx-community/moonshine-base-ONNX": [
     "config.json", "generation_config.json", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json",
     "special_tokens_map.json", "onnx/encoder_model_quantized.onnx", "onnx/decoder_model_merged_quantized.onnx",
@@ -41,6 +42,16 @@ for (const [repo, files] of Object.entries(MODELS)) {
     if (have(dest)) continue;
     process.stdout.write(`downloading ${repo}/${f} … `);
     await download(`${HF}/${repo}/resolve/main/${f}`, dest);
+    console.log(`${(statSync(dest).size / 1e6).toFixed(1)} MB`);
+  }
+}
+
+// The voice model itself runs natively, so it is compiled into the app (src-tauri/models), not served to the webview.
+{
+  const dest = "src-tauri/models/kokoro-q8.onnx";
+  if (!have(dest)) {
+    process.stdout.write("downloading Kokoro voice model (native) … ");
+    await download(`${HF}/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_quantized.onnx`, dest);
     console.log(`${(statSync(dest).size / 1e6).toFixed(1)} MB`);
   }
 }

@@ -1,6 +1,7 @@
 mod ask;
 mod secret;
 mod sse;
+mod tts;
 mod watch;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -309,6 +310,36 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+// --- natural voice (native) ---------------------------------------------------------------
+
+/// Is the natural voice compiled into this build?
+#[tauri::command]
+fn tts_available() -> bool {
+    tts::Tts::available()
+}
+
+/// Load the voice model and warm it up. Returns how long that took (ms).
+#[tauri::command]
+async fn tts_warm(t: State<'_, Arc<tts::Tts>>) -> Result<u64, String> {
+    let t = t.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || t.warm()).await.map_err(|e| e.to_string())?
+}
+
+/// Token ids + voice style + speed -> raw little-endian f32 samples at 24 kHz.
+#[tauri::command]
+async fn tts_run(
+    t: State<'_, Arc<tts::Tts>>,
+    ids: Vec<i64>,
+    style: Vec<f32>,
+    speed: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let t = t.inner().clone();
+    let pcm = tauri::async_runtime::spawn_blocking(move || t.run(&ids, &style, speed))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(tts::to_bytes(&pcm)))
+}
+
 /// CI starts the app with ARS_SELFTEST=1 to measure model loading inside the real window.
 #[tauri::command]
 fn selftest_mode() -> bool {
@@ -354,6 +385,7 @@ pub fn run() {
             epoch: Instant::now(),
         })
         .manage(AskGen(Arc::new(AtomicU64::new(0))))
+        .manage(Arc::new(tts::Tts::default()))
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("nav-lock")
                 .on_navigation(|_webview, url| navigation_allowed(url))
@@ -403,7 +435,10 @@ pub fn run() {
             set_bar_size,
             quit_app,
             selftest_mode,
-            selftest_report
+            selftest_report,
+            tts_available,
+            tts_warm,
+            tts_run
         ])
         .run(tauri::generate_context!())
         .expect("error while running ARS");
