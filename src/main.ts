@@ -400,6 +400,50 @@ settingsForm.addEventListener("submit", async (e) => {
   closeSettings();
 });
 
+// --- voice check: what loaded, how fast, and can it hear itself ----------------------------------
+async function voiceCheck(): Promise<string> {
+  const lines: string[] = [`crossOriginIsolated (multi-thread): ${self.crossOriginIsolated}`];
+  const vs = speaker.stats;
+  lines.push(
+    speaker.state === "ready"
+      ? `voice: ready · loaded in ${((vs.loadMs ?? 0) / 1000).toFixed(1)} s · threads: ${vs.threads}`
+      : `voice: ${speaker.state}${vs.error ? ` (${vs.error})` : ""}`,
+  );
+  const ms = mic.stats;
+  lines.push(
+    mic.recognizerReady
+      ? `ears: ready · loaded in ${((ms.loadMs ?? 0) / 1000).toFixed(1)} s`
+      : `ears: ${earsReady ? "unavailable" : `loading ${earsPct}%`}${ms.error ? ` (${ms.error})` : ""}`,
+  );
+  if (speaker.state === "ready") {
+    try {
+      const a = await speaker.synthesize("A mutex lets one thread at a time use a shared resource.");
+      lines.push(`one sentence took ${(a.genMs / 1000).toFixed(1)} s to speak (${(a.samples.length / a.rate).toFixed(1)} s of audio)`);
+      if (mic.recognizerReady) {
+        const n = Math.floor((a.samples.length * 16000) / a.rate);
+        const pcm = new Float32Array(n);
+        for (let i = 0; i < n; i++) pcm[i] = a.samples[Math.floor((i * a.rate) / 16000)] ?? 0;
+        const t0 = performance.now();
+        const heard = await mic.transcribe(pcm);
+        lines.push(`heard itself in ${((performance.now() - t0) / 1000).toFixed(1)} s: “${heard}”`);
+      }
+    } catch (e) {
+      lines.push(`voice test failed: ${(e as Error).message}`);
+    }
+  }
+  return lines.join("\n");
+}
+(window as unknown as Record<string, unknown>).__ars = {
+  voiceCheck,
+  state: () => ({ voice: speaker.state, ears: mic.recognizerReady, earsSettled: earsReady, voicePct, earsPct, voiceStats: speaker.stats, earStats: mic.stats }),
+};
+$("voice-check").addEventListener("click", async () => {
+  const out = $("check-out");
+  out.hidden = false;
+  out.textContent = "Checking…";
+  out.textContent = await voiceCheck();
+});
+
 // --- start ------------------------------------------------------------------------------------
 async function startMic(): Promise<void> {
   try {
@@ -411,6 +455,13 @@ async function startMic(): Promise<void> {
 
 let voiceReady = false;
 let earsReady = false;
+let voicePct = 0;
+let earsPct = 0;
+function loadingNote(): void {
+  if (orb.mode !== "loading" || !keySaved || !settingsForm.hidden) return;
+  const parts = [voiceReady ? "voice ready" : `voice ${voicePct}%`, earsReady ? "ears ready" : `ears ${earsPct}%`];
+  show("Warming up…", parts.join(" · ") + " · you can type meanwhile (right-click)");
+}
 function readyCheck(): void {
   if (voiceReady && earsReady && orb.mode === "loading") {
     setOrb("idle");
@@ -421,16 +472,23 @@ function readyCheck(): void {
   }
 }
 speaker.onState = (s, detail) => {
-  if (s === "ready" || s === "fallback") {
-    voiceReady = true;
-    if (s === "fallback") console.warn("Kokoro voice unavailable, using Windows voices:", detail);
-    readyCheck();
+  if (s === "loading") {
+    voicePct = Number.parseInt(detail ?? "0", 10) || voicePct;
+    loadingNote();
+    return;
   }
+  voiceReady = true;
+  if (s === "fallback") show(`The natural voice couldn't load (${detail}). Using the Windows voice for now.`, "", true);
+  readyCheck();
+};
+mic.onAsrProgress = (pct) => {
+  earsPct = pct;
+  loadingNote();
 };
 mic.onAsrState = (ok, detail) => {
   earsReady = true;
   if (!ok) {
-    show(`Speech recognition couldn't start (${detail}). Right-click the orb to type instead.`, "", true);
+    show(`Local speech recognition couldn't start (${detail}). “Hey ARS” is off; clicking the orb uses Windows' recognizer if it can, or right-click to type.`, "", true);
     mic.wakeEnabled = false;
   }
   readyCheck();
@@ -453,6 +511,6 @@ void (async () => {
     keySaved = false;
   }
   if (!keySaved) openSettings("Welcome to ARS. Add your Anthropic API key to begin.");
-  else show("Warming up my voice…", "first start takes a few seconds");
+  else loadingNote();
   if (settings.wake) void startMic();
 })();

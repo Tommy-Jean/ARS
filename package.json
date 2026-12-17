@@ -11,17 +11,19 @@
     "tauri": "tauri",
     "check:no-fs": "node scripts/check-no-fs-access.mjs",
     "models": "node scripts/fetch-models.mjs",
-    "test:voice": "VOICE_SMOKE=1 vitest run"
+    "test:voice": "VOICE_SMOKE=1 vitest run",
+    "test:browser": "node tests-browser/voice-in-browser.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
+    "playwright": "^1.66.0",
     "typescript": "^5.6.0",
     "vite": "^6.0.0",
     "vitest": "^2.1.0"
   },
   "dependencies": {
+    "@huggingface/transformers": "^3.8.1",
     "@tauri-apps/api": "^2",
-    "kokoro-js": "^1.2.1",
-    "@huggingface/transformers": "^3.8.1"
+    "kokoro-js": "^1.2.1"
   }
 }

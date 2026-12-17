@@ -15,15 +15,23 @@ type Item = {
   text: string;
   buffer?: AudioBuffer;
   failed?: boolean;
+  watchdog?: number;
   onStart: (ms: number) => void;
   onEnd: () => void;
 };
+
+/** Give up on the local voice if it isn't ready by then (Windows voice takes over). */
+const LOAD_TIMEOUT_MS = 90_000;
+/** A sentence that's next in line but still not generated after this is spoken by Windows instead. */
+const SENTENCE_TIMEOUT_MS = 8_000;
 
 export class Speaker implements Voice {
   voice = "bm_george";
   speed = 1;
   state: "loading" | "ready" | "fallback" = "loading";
   onState: (s: Speaker["state"], detail?: string) => void = () => {};
+  /** For the voice check: how long things took. */
+  stats: { loadMs?: number; warmMs?: number; lastGenMs?: number; threads?: boolean; error?: string } = {};
 
   private worker: Worker | null = null;
   private ctx: AudioContext | null = null;
@@ -40,19 +48,28 @@ export class Speaker implements Voice {
       this.fallback(String(e));
       return;
     }
-    const slow = window.setTimeout(() => this.state === "loading" && this.onState("loading", "still warming up…"), 8000);
+    const giveUp = window.setTimeout(
+      () => this.state === "loading" && this.fallback(`the voice didn't load within ${LOAD_TIMEOUT_MS / 1000} s`),
+      LOAD_TIMEOUT_MS,
+    );
     this.worker.onmessage = (e: MessageEvent) => {
       const m = e.data;
-      if (m.type === "ready") {
-        clearTimeout(slow);
+      if (m.type === "progress") {
+        if (this.state === "loading") this.onState("loading", `${m.pct}%`);
+      } else if (m.type === "ready") {
+        clearTimeout(giveUp);
+        if (this.state === "fallback") return;
         this.state = "ready";
+        this.stats = { ...this.stats, loadMs: m.loadMs, warmMs: m.warmMs, threads: m.threads };
         this.onState("ready");
       } else if (m.type === "error") {
-        clearTimeout(slow);
+        clearTimeout(giveUp);
         this.fallback(m.error);
       } else if (m.type === "audio") {
+        this.stats.lastGenMs = m.genMs;
         const item = this.queue.find((i) => i.id === m.id);
-        if (item) {
+        if (item && !item.failed) {
+          clearTimeout(item.watchdog);
           const ctx = this.audio();
           const buf = ctx.createBuffer(1, m.samples.length, m.rate);
           buf.copyToChannel(m.samples, 0);
@@ -67,12 +84,15 @@ export class Speaker implements Voice {
         }
       }
     };
-    this.worker.onerror = (e) => this.fallback(e.message);
+    this.worker.onerror = (e) => this.fallback(e.message || "the voice worker failed to start");
+    this.worker.onmessageerror = () => this.fallback("the voice worker sent an unreadable message");
     this.worker.postMessage({ type: "load" });
   }
 
   private fallback(detail: string): void {
     if (this.state === "fallback") return;
+    console.warn("ARS voice: using Windows voices:", detail);
+    this.stats.error = detail;
     this.state = "fallback";
     this.worker?.terminate();
     this.worker = null;
@@ -100,7 +120,8 @@ export class Speaker implements Voice {
   say(text: string, onStart: (ms: number) => void, onEnd: () => void): void {
     const item: Item = { id: this.nextId++, text, onStart, onEnd };
     this.queue.push(item);
-    if (this.worker && this.state !== "fallback") {
+    // Only use the local voice once it's ready: an answer must never wait on it loading.
+    if (this.worker && this.state === "ready") {
       this.worker.postMessage({ type: "speak", id: item.id, text, voice: this.voice, speed: this.speed });
     } else item.failed = true;
     this.pump();
@@ -110,7 +131,16 @@ export class Speaker implements Voice {
     if (this.playing) return;
     const item = this.queue[0];
     if (!item) return;
+    if (!item.buffer && !item.failed && item.watchdog === undefined) {
+      item.watchdog = window.setTimeout(() => {
+        if (!item.buffer) {
+          item.failed = true;
+          this.pump();
+        }
+      }, SENTENCE_TIMEOUT_MS);
+    }
     if (item.buffer) {
+      clearTimeout(item.watchdog);
       const ctx = this.audio();
       const src = ctx.createBufferSource();
       src.buffer = item.buffer;
@@ -162,8 +192,31 @@ export class Speaker implements Voice {
     return Math.min(1, Math.sqrt(s / this.scratch.length) * 5);
   }
 
+  /** Generate one sentence without playing it (the voice check). */
+  synthesize(text: string): Promise<{ samples: Float32Array; rate: number; genMs: number }> {
+    const w = this.worker;
+    if (!w || this.state !== "ready") return Promise.reject(new Error(`the local voice is ${this.state}`));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        w.removeEventListener("message", on);
+        reject(new Error("the voice took over 20 s for one sentence"));
+      }, 20_000);
+      const on = (e: MessageEvent) => {
+        if (e.data.id !== id) return;
+        clearTimeout(timer);
+        w.removeEventListener("message", on);
+        if (e.data.type === "audio") resolve({ samples: e.data.samples, rate: e.data.rate, genMs: e.data.genMs });
+        else reject(new Error(e.data.error));
+      };
+      w.addEventListener("message", on);
+      w.postMessage({ type: "speak", id, text, voice: this.voice, speed: this.speed });
+    });
+  }
+
   stop(): void {
     const playing = this.playing;
+    for (const i of this.queue) clearTimeout(i.watchdog);
     this.queue = [];
     this.playing = null;
     try {

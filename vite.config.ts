@@ -9,6 +9,7 @@ export default defineConfig({
     // Same isolation headers as the app (tauri.conf.json), so the models can use several CPU threads.
     headers: { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" },
   },
+  preview: { headers: { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" } },
   worker: { format: "es" },
   build: {
     target: "es2022",

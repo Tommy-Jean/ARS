@@ -31,6 +31,12 @@ jobs:
       # The voice and speech models, end to end: Kokoro speaks, Moonshine transcribes.
       - run: npm run models
       - run: npm run test:voice
+      # The built app with the real models, in Chromium: does the voice and the recognizer load?
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - name: Voice check in the browser (Chromium)
+        run: npm run test:browser
+        continue-on-error: true
 
   windows:
     needs: web
@@ -56,6 +62,12 @@ jobs:
       - run: npm ci
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - run: npm run models
+      # Same check in Microsoft Edge, the engine behind ARS's window on Windows.
+      - run: npm run build
+      - name: Voice check in Edge (WebView2 engine)
+        run: npm run test:browser
+        env: { BROWSER_CHANNEL: msedge }
+        continue-on-error: true
       - run: npx tauri build
       - uses: actions/upload-artifact@v4
         with:

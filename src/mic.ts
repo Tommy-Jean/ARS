@@ -8,6 +8,9 @@ export class Mic {
   onWake: (rest: string) => void = () => {};
   onLevel: (v: number) => void = () => {};
   onAsrState: (ready: boolean, detail?: string) => void = () => {};
+  onAsrProgress: (pct: number) => void = () => {};
+  /** For the voice check. */
+  stats: { loadMs?: number; lastMs?: number; threads?: boolean; error?: string } = {};
 
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
@@ -25,18 +28,53 @@ export class Mic {
     return !!this.stream;
   }
 
+  get recognizerReady(): boolean {
+    return this.asrReady;
+  }
+
   loadRecognizer(): void {
-    this.asr = new Worker(new URL("./asr.worker.ts", import.meta.url), { type: "module" });
+    let settled = false;
+    const failed = (detail: string) => {
+      if (settled) return;
+      settled = true;
+      console.warn("ARS speech recognition unavailable:", detail);
+      this.stats.error = detail;
+      this.asr?.terminate();
+      this.asr = null;
+      for (const r of this.waiting.values()) r("");
+      this.waiting.clear();
+      this.onAsrState(false, detail);
+    };
+    const giveUp = window.setTimeout(() => failed("it didn't load within 90 s"), 90_000);
+    try {
+      this.asr = new Worker(new URL("./asr.worker.ts", import.meta.url), { type: "module" });
+    } catch (e) {
+      clearTimeout(giveUp);
+      failed(String(e));
+      return;
+    }
     this.asr.onmessage = (e: MessageEvent) => {
       const m = e.data;
-      if (m.type === "ready") {
+      if (m.type === "progress") this.onAsrProgress(m.pct);
+      else if (m.type === "ready") {
+        clearTimeout(giveUp);
+        if (settled) return;
+        settled = true;
         this.asrReady = true;
+        this.stats = { ...this.stats, loadMs: m.loadMs, threads: m.threads };
         this.onAsrState(true);
-      } else if (m.type === "error") this.onAsrState(false, m.error);
-      else if (m.type === "text") {
+      } else if (m.type === "error") {
+        clearTimeout(giveUp);
+        failed(m.error);
+      } else if (m.type === "text") {
+        this.stats.lastMs = m.ms;
         this.waiting.get(m.id)?.(m.text);
         this.waiting.delete(m.id);
       }
+    };
+    this.asr.onerror = (e) => {
+      clearTimeout(giveUp);
+      failed(e.message || "the speech worker failed to start");
     };
     this.asr.postMessage({ type: "load" });
   }
@@ -63,18 +101,25 @@ export class Mic {
   }
 
   transcribe(audio: Float32Array): Promise<string> {
-    if (!this.asr) return Promise.resolve("");
+    if (!this.asr || !this.asrReady) return Promise.resolve("");
     const id = this.nextId++;
     return new Promise((resolve) => {
-      this.waiting.set(id, resolve);
+      const timer = window.setTimeout(() => {
+        this.waiting.delete(id);
+        resolve("");
+      }, 20_000);
+      this.waiting.set(id, (t) => {
+        clearTimeout(timer);
+        resolve(t);
+      });
       this.asr!.postMessage({ type: "transcribe", id, audio }, [audio.buffer]);
     });
   }
 
   /** Record one question: ends after a second of silence. Null if nothing was said. */
   async listenQuestion(): Promise<string | null> {
+    if (!this.asrReady) return webviewListen(); // local recognizer not available (yet): use the webview's
     await this.start();
-    if (!this.asrReady) throw new Error("Speech recognition is still loading. Try again in a moment, or type.");
     this.cancelQuestion();
     this.mode = "question";
     this.qSeg.reset();
@@ -130,4 +175,32 @@ export class Mic {
       });
     }
   }
+}
+
+/** Fallback: the webview's own speech recognition (works on some PCs, not all). */
+function webviewListen(): Promise<string | null> {
+  type Rec = {
+    lang: string; interimResults: boolean; continuous: boolean; start(): void;
+    onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+    onerror: ((e: { error: string }) => void) | null; onend: (() => void) | null;
+  };
+  const w = window as unknown as Record<string, unknown>;
+  const Ctor = (w.SpeechRecognition ?? w.webkitSpeechRecognition) as (new () => Rec) | undefined;
+  if (!Ctor) {
+    return Promise.reject(new Error("Speech recognition isn't ready on this PC yet. Right-click the orb to type instead."));
+  }
+  const rec = new Ctor();
+  rec.lang = navigator.language || "en-US";
+  rec.interimResults = false;
+  rec.continuous = false;
+  let text = "";
+  return new Promise((resolve, reject) => {
+    rec.onresult = (e) => (text = Array.from(e.results).map((r) => r[0].transcript).join(" "));
+    rec.onerror = (e) =>
+      e.error === "no-speech" || e.error === "aborted"
+        ? resolve(null)
+        : reject(new Error(`Speech recognition isn't available (${e.error}). Right-click the orb to type instead.`));
+    rec.onend = () => resolve(text.trim() || null);
+    rec.start();
+  });
 }

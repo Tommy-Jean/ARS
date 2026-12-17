@@ -52,3 +52,4 @@ html, body { margin: 0; background: transparent; overflow: hidden; font: 14px/1.
 .settings .primary { background: var(--accent); color: #1a0900; border-color: var(--accent); }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 input[type="range"] { accent-color: var(--accent); }
+.check-out { white-space: pre-wrap; font: 12px/1.45 var(--mono); color: var(--text); background: #170b03; border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0; max-height: 160px; overflow: auto; user-select: text; }
