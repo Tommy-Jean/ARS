@@ -14,6 +14,7 @@
           <button id="type-btn" title="Type a question" aria-label="Type a question">⌨</button>
           <button id="eye" title="Watch my screen" aria-label="Watch my screen" aria-pressed="false">◉</button>
           <button id="deeper" title="Go deeper (Sonnet thinks it through)" aria-label="Go deeper" disabled>✦</button>
+          <button id="new-topic" title="New topic (forget this conversation, keep notes)" aria-label="New topic">↺</button>
           <button id="settings-btn" title="Settings" aria-label="Settings">⚙</button>
           <button id="close" title="Quit ARS" aria-label="Quit ARS">✕</button>
         </div>
@@ -44,6 +45,9 @@
             <label>Fast model <input id="fast-model" type="text" spellcheck="false" /></label>
             <label>Deep model <input id="deep-model" type="text" spellcheck="false" /></label>
           </div>
+          <label>What ARS remembers about you</label>
+          <pre id="notes" class="check-out"></pre>
+          <button type="button" id="forget-notes" hidden>Forget these</button>
           <label>Style
             <select id="mode"><option value="teach">Teach me</option><option value="ideas">Think with me</option></select>
           </label>

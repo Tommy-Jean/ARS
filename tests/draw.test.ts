@@ -29,14 +29,16 @@ describe("drawing geometry", () => {
     expect(Math.max(...pts.map((p) => p[1]))).toBeCloseTo(50, 0);
   });
 
-  it("stretches or squeezes a batch to fill the time it's given", () => {
+  it("finishes a batch in the first part of its sentence", () => {
     const cmds: DrawCmd[] = [
       { k: "line", p: [0, 0, 100, 0], c: "orange", w: 3 },
       { k: "line", p: [0, 0, 400, 0], c: "orange", w: 3 },
     ];
-    const d = planBatch(cmds, 3000);
-    expect(d.reduce((a, b) => a + b, 0)).toBeGreaterThan(2400);
-    expect(d.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(3000);
+    const d = planBatch(cmds, 1500);
+    expect(d.reduce((a, b) => a + b, 0)).toBeGreaterThan(600);
+    expect(d.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(1500 * 0.6 + 1);
+    // a long sentence doesn't make the pen crawl
+    expect(planBatch(cmds, 20000).reduce((a, b) => a + b, 0)).toBeLessThan(1200);
     expect(d[1]).toBeGreaterThan(d[0]);
     const fast = planBatch(cmds, 200);
     expect(fast.every((x) => x >= 60)).toBe(true);
@@ -46,8 +48,8 @@ describe("drawing geometry", () => {
     const long = durationMs({ k: "line", p: [0, 0, 1000, 600], c: "orange", w: 3 });
     const short = durationMs({ k: "line", p: [0, 0, 5, 0], c: "orange", w: 3 });
     const text = durationMs({ k: "text", p: [0, 0], t: "x".repeat(80), c: "white", s: 24 });
-    expect(long).toBeLessThanOrEqual(900);
-    expect(short).toBeGreaterThanOrEqual(120);
+    expect(long).toBeLessThanOrEqual(700);
+    expect(short).toBeGreaterThanOrEqual(100); // even a tiny stroke is visibly drawn
     expect(text).toBeLessThanOrEqual(900);
     expect(durationMs({ k: "line", p: [0, 0, 1000, 600], c: "orange", w: 3 }, 3)).toBeLessThan(long);
   });

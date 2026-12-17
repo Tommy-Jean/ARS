@@ -20,6 +20,11 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
              PAGE → continues on a second box
 ```
 
+- **Rich visuals**: auto-laid-out diagrams (dagre), 2,500 line icons (Lucide), typeset formulas incl. chemistry
+  (MathJax via tex2svg-webworker), function plots (math.js sandbox), bar charts. All drawn with the pen.
+- **Sub-concepts get their own window**: ZOOM opens explanation box 2 or 3, BACK returns to the overview.
+- **Memory**: the conversation is kept across restarts (↺ starts a new topic); facts you ask ARS to remember are
+  kept as notes (Settings shows and forgets them).
 - **Fast first answer**: Claude Haiku 5.5, thinking off, low effort. ✦ Go deeper: Sonnet 5.5 with thinking.
 - **Voice**: Kokoro-82M on your PC (George, Fable, Emma, Heart). Falls back to Windows voices if it can't load.
 - **Ears**: Moonshine on your PC, with a voice-activity detector. "Hey ARS" is matched on short local

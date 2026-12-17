@@ -59,24 +59,51 @@ export function shapePoints(c: DrawCmd): Pt[] {
   }
 }
 
-/** How long the pen takes. Faster when a backlog builds up, so drawing keeps pace with speech. */
+/** Rounded rectangle outline, starting top-left after the corner, going clockwise. */
+export function roundRectPoints(x: number, y: number, w: number, h: number, r: number): Pt[] {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  const pts: Pt[] = [];
+  const arc = (cx: number, cy: number, a0: number) => {
+    for (let i = 0; i <= 6; i++) {
+      const a = a0 + (i / 6) * (Math.PI / 2);
+      pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
+    }
+  };
+  arc(x + w - r, y + r, -Math.PI / 2);
+  arc(x + w - r, y + h - r, 0);
+  arc(x + r, y + h - r, Math.PI / 2);
+  arc(x + r, y + r, Math.PI);
+  pts.push(pts[0]);
+  return pts;
+}
+
+/** How long the pen takes for one command (natural pace). Rich components take longer, but each
+ *  stays brisk: drawing should finish well before the sentence does. */
 export function durationMs(c: DrawCmd, speedup = 1): number {
   let ms: number;
-  if (c.k === "text") ms = 70 + c.t.length * 28;
-  else if (c.k === "box") ms = 90 + polylineLength(shapePoints(c)) * 0.4 + c.t.length * 18;
-  else if (c.k === "clear") ms = 160;
-  else ms = 90 + polylineLength(shapePoints(c)) * 0.55;
-  return Math.round(Math.min(900, Math.max(120, ms)) / Math.max(1, speedup));
+  let cap = 700;
+  switch (c.k) {
+    case "text": ms = 50 + c.t.length * 16; break;
+    case "box": ms = 80 + polylineLength(shapePoints(c)) * 0.25 + c.t.length * 10; break;
+    case "clear": ms = 120; break;
+    case "graph": ms = 150 + c.nodes.length * 110 + c.edges.length * 70; cap = 2400; break;
+    case "icon": ms = 260; break;
+    case "math": ms = 380; cap = 900; break;
+    case "plot": ms = 400 + c.fns.length * 350; cap = 1800; break;
+    case "bars": ms = 200 + c.data.length * 90; cap = 1500; break;
+    default: ms = 70 + polylineLength(shapePoints(c)) * 0.35;
+  }
+  return Math.round(Math.min(cap, Math.max(100, ms)) / Math.max(1, speedup));
 }
 
 /**
- * Durations for a batch of shapes that should take about `budgetMs` in total (the time
- * the matching sentence is spoken). Keeps each shape's natural proportion, never
- * slower than 8x its natural pace or faster than 60 ms per shape.
+ * Durations for a batch of shapes spoken over `budgetMs` (the sentence's length). The pen
+ * finishes in the first ~60% of the sentence so the picture is there while it's being
+ * explained; it never slows below 2x its natural pace or speeds above 60 ms per shape.
  */
 export function planBatch(cmds: DrawCmd[], budgetMs: number): number[] {
   const base = cmds.map((c) => durationMs(c));
   const sum = base.reduce((a, b) => a + b, 0) || 1;
-  const k = Math.min(8, (budgetMs * 0.92) / sum);
+  const k = Math.min(2, (budgetMs * 0.6) / sum);
   return base.map((d) => Math.max(60, Math.round(d * k)));
 }

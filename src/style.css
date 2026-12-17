@@ -13,7 +13,7 @@ html, body { margin: 0; background: transparent; overflow: hidden; font: 14px/1.
 [hidden] { display: none !important; }
 
 /* The orb */
-#orb-wrap { width: 136px; display: flex; flex-direction: column; align-items: center; flex: none; }
+#orb-wrap { width: 160px; display: flex; flex-direction: column; align-items: center; flex: none; }
 #orb { width: 128px; height: 128px; image-rendering: pixelated; cursor: pointer; filter: drop-shadow(0 0 10px rgba(255, 120, 20, 0.35)); }
 #menu { display: flex; gap: 2px; height: 26px; opacity: 0; transition: opacity 0.15s; }
 #root:hover #menu, #menu:focus-within { opacity: 1; }

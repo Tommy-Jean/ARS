@@ -1,6 +1,6 @@
 // Keeps drawing and speech together: each sentence's shapes are drawn while that
 // sentence is spoken, stretched or squeezed to the length of its audio.
-import type { DrawCmd } from "./protocol";
+import type { DrawCmd, SceneCmd } from "./protocol";
 
 export interface Voice {
   /** Queue a sentence; `onStart(ms)` fires when it starts playing, with its length. */
@@ -8,33 +8,33 @@ export interface Voice {
   stop(): void;
 }
 
-type Seg = { draws: DrawCmd[]; startedAt: number | null; ms: number; pageBefore?: string };
+type Seg = { draws: DrawCmd[]; startedAt: number | null; ms: number; scenesBefore: SceneCmd[] };
 
 export class Choreographer {
   private segs: Seg[] = [];
   private live: Seg | null = null;
-  private pendingPage: string | undefined;
+  private pendingScenes: SceneCmd[] = [];
   private stopped = false;
 
   constructor(
     private voice: Voice,
     private onBatch: (cmds: DrawCmd[], ms: number) => void,
     private now: () => number = () => performance.now(),
-    private onPage: (title: string) => void = () => {},
+    private onScene: (cmd: SceneCmd) => void = () => {},
     private onSentence: (text: string) => void = () => {},
     private onIdle: () => void = () => {},
   ) {}
 
   say(text: string): void {
     if (this.stopped) return;
-    const seg: Seg = { draws: [], startedAt: null, ms: 0, pageBefore: this.pendingPage };
-    this.pendingPage = undefined;
+    const seg: Seg = { draws: [], startedAt: null, ms: 0, scenesBefore: this.pendingScenes };
+    this.pendingScenes = [];
     this.segs.push(seg);
     this.voice.say(
       text,
       (ms) => {
         if (this.stopped) return;
-        if (seg.pageBefore !== undefined) this.onPage(seg.pageBefore);
+        for (const sc of seg.scenesBefore) this.onScene(sc);
         seg.startedAt = this.now();
         seg.ms = ms;
         this.live = seg;
@@ -61,11 +61,11 @@ export class Choreographer {
     } else seg.draws.push(cmd);
   }
 
-  /** A new page: it opens just before the next sentence is spoken. */
-  page(title: string): void {
+  /** A new page, a zoom into a sub-concept box, or back: it happens just before the next sentence is spoken. */
+  scene(cmd: SceneCmd): void {
     if (this.stopped) return;
-    if (!this.segs.length) this.onPage(title);
-    else this.pendingPage = title;
+    if (!this.segs.length) this.onScene(cmd);
+    else this.pendingScenes.push(cmd);
   }
 
   /** The stream ended: shapes waiting for a sentence still play with it. */

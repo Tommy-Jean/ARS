@@ -3,12 +3,15 @@
 import { emitTo, listen as onEvent } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  askStream, clearApiKey, hasApiKey, inApp, openBoard, quitApp, setApiKey, setBarSize, startWatch, stopWatch,
+  askStream, clearApiKey, hasApiKey, hideBoard, inApp, openBoard, quitApp, setApiKey, setBarSize, startWatch, stopWatch,
 } from "./bridge";
+import { BoxRouter, type BoxAction } from "./boxes";
 import { Choreographer } from "./choreo";
+import { Memory } from "./memory";
+import { isScene, type SceneCmd } from "./protocol";
 import { Mic } from "./mic";
 import { Orb, type OrbMode } from "./orb";
-import { buildRequest, DEEPER_PROMPT, type Turn } from "./prompt";
+import { buildRequest, DEEPER_PROMPT } from "./prompt";
 import { runAnswer } from "./session";
 import { loadSettings, migrateLegacyKey, saveSettings } from "./settings";
 import { Speaker, VOICES } from "./speaker";
@@ -27,7 +30,7 @@ const deeperBtn = $<HTMLButtonElement>("deeper");
 const settingsForm = $<HTMLFormElement>("settings");
 
 let settings = loadSettings();
-let history: Turn[] = [];
+const memory = new Memory(localStorage);
 let watching = false;
 let keySaved = false;
 let inflight: AbortController | null = null;
@@ -78,11 +81,11 @@ function meterLoop(): void {
 meterLoop();
 
 // --- explanation boxes ------------------------------------------------------------------
-// Everything sent to the boards goes through one ordered chain, so a page break (which may
-// have to open box 2) can't overtake the drawings queued before it.
+// Box 1 holds the main explanation; ZOOM opens box 2 or 3 for a sub-concept, BACK returns.
+// Everything sent to the boxes goes through one ordered chain, so opening a box can't be
+// overtaken by the drawings queued after it.
+const router = new BoxRouter();
 let boxChain: Promise<string> = Promise.resolve("board");
-let boxNo: 1 | 2 = 1;
-let boxesUsed = 0;
 
 function toBox(event: string, payload?: unknown): void {
   if (!inApp()) return;
@@ -91,16 +94,18 @@ function toBox(event: string, payload?: unknown): void {
     return label;
   });
 }
-function newBox(title: string, first: boolean): void {
+function applyBox(a: BoxAction): void {
   if (!inApp()) return;
-  boxNo = first ? 1 : boxNo === 1 ? 2 : 1;
-  boxesUsed = first ? 1 : boxesUsed + 1;
-  const n = boxNo;
-  boxChain = boxChain.then(async () => {
-    const label = await openBoard(n).catch(() => "board");
-    await emitTo(label, "board:reset", { title }).catch(() => {});
+  boxChain = boxChain.then(async (prev) => {
+    const label = await openBoard(a.box).catch(() => prev);
+    if (a.reset !== undefined) await emitTo(label, "board:reset", { title: a.reset }).catch(() => {});
     return label;
   });
+}
+function scene(sc: SceneCmd): void {
+  if (sc.k === "zoom") applyBox(router.zoom(sc.t || "…"));
+  else if (sc.k === "back") applyBox(router.back());
+  else applyBox(router.page(sc.t || "…"));
 }
 
 function setDeeper(available: boolean, running = false): void {
@@ -146,14 +151,14 @@ async function ask(question: string, deep = false): Promise<void> {
   setDeeper(false, deep);
   setOrb("thinking");
   show(deep ? "Thinking it through…" : `“${question}”`, deep ? settings.deepModel : watching ? "looking at your screen…" : "thinking…");
-  if (!deep) newBox("…", true);
+  if (!deep) applyBox(router.start("…"));
   toBox("board:status", { text: deep ? "thinking deeper…" : "thinking…", kind: "thinking" });
 
   const c = new Choreographer(
     speaker,
     (cmds, ms) => toBox("board:play", { cmds, ms }),
     () => performance.now(),
-    (title) => newBox(title, false),
+    scene,
     (text) => {
       if (my !== gen) return;
       setOrb("speaking");
@@ -170,7 +175,7 @@ async function ask(question: string, deep = false): Promise<void> {
   let first = true;
   try {
     const res = await runAnswer({
-      body: buildRequest({ question, history, settings, deep }),
+      body: buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes() }),
       frames: watching,
       stream: askStream,
       signal: ctl.signal,
@@ -182,15 +187,14 @@ async function ask(question: string, deep = false): Promise<void> {
         }
         if (cmd.k === "title") toBox("board:title", cmd.t);
         else if (cmd.k === "say") c.say(cmd.t);
-        else if (cmd.k === "page") {
-          if (boxesUsed < 4) c.page(cmd.t || "…");
-        } else c.draw(cmd);
+        else if (cmd.k === "note") memory.addNote(cmd.t);
+        else if (isScene(cmd)) c.scene(cmd);
+        else c.draw(cmd);
       },
     });
     if (my !== gen) return;
     c.finish();
-    history.push({ role: "user", text: question }, { role: "assistant", text: res.raw });
-    history = history.slice(-12);
+    memory.addExchange(question, res.raw);
     const t = res.firstMs !== null ? `${(res.firstMs / 1000).toFixed(1)}s to first line` : "";
     toBox("board:status", { text: t, kind: "done" });
     setDeeper(true);
@@ -203,7 +207,7 @@ async function ask(question: string, deep = false): Promise<void> {
     setOrb("error");
     show((e as Error).message, "", true);
     toBox("board:status", { text: "error", kind: "error" });
-    setDeeper(history.length > 0);
+    setDeeper(memory.history().length > 0);
     window.setTimeout(() => orb.mode === "error" && setOrb("idle"), 4000);
   } finally {
     if (inflight === ctl) inflight = null;
@@ -211,7 +215,7 @@ async function ask(question: string, deep = false): Promise<void> {
 }
 
 function goDeeper(): void {
-  if (history.length) void ask(DEEPER_PROMPT, true);
+  if (memory.history().length) void ask(DEEPER_PROMPT, true);
 }
 
 // --- talking --------------------------------------------------------------------------------
@@ -293,6 +297,15 @@ eyeBtn.addEventListener("click", async () => {
   } else await ensureWatching();
 });
 deeperBtn.addEventListener("click", goDeeper);
+$("new-topic").addEventListener("click", () => {
+  cancel();
+  memory.newTopic();
+  setDeeper(false);
+  void hideBoard().catch(() => {});
+  setOrb("idle");
+  show("New topic. I still remember your notes.", "");
+  hideSoon(2500);
+});
 $("close").addEventListener("click", () => void quitApp());
 
 window.addEventListener("keydown", (e) => {
@@ -344,6 +357,7 @@ function openSettings(message?: string): void {
   $<HTMLInputElement>("wake").checked = settings.wake;
   voiceSel.value = settings.voice;
   renderKeyState();
+  renderNotes();
   if (message) keyStatus.textContent = message;
   bubble.hidden = true;
   askForm.hidden = true;
@@ -353,6 +367,17 @@ function closeSettings(): void {
   keyInput.value = "";
   settingsForm.hidden = true;
 }
+
+function renderNotes(): void {
+  const notes = memory.notes();
+  const el = $("notes");
+  el.textContent = notes.length ? notes.map((n) => `• ${n}`).join("\n") : "Nothing yet. Tell ARS things like “remember I'm a nursing student”.";
+  $<HTMLButtonElement>("forget-notes").hidden = !notes.length;
+}
+$("forget-notes").addEventListener("click", () => {
+  memory.forgetNotes();
+  renderNotes();
+});
 
 $("settings-btn").addEventListener("click", () => (settingsForm.hidden ? openSettings() : closeSettings()));
 $("cancel-settings").addEventListener("click", closeSettings);

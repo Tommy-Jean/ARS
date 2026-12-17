@@ -22,11 +22,11 @@ const FRAME_EDGE: u32 = 1280;
 const FRAME_QUALITY: u8 = 70;
 const FRAME_EVERY: Duration = Duration::from_millis(1000);
 const BAR_WIDTH: f64 = 150.0;
-const BOARD_W: f64 = 860.0;
 /// Speech can start without a click (after "Hey ARS"). Same value as tauri.conf.json.
 const BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
-const BOARD_H: f64 = 560.0;
+const DETAIL_W: f64 = 680.0;
+const DETAIL_H: f64 = 450.0;
 
 /// Where ARS's own windows are (physical pixels, desktop coordinates), so they can be
 /// blanked out of its screen frames. ARS stays visible to your recordings and screen
@@ -249,7 +249,7 @@ fn show_board(app: AppHandle) -> Result<(), String> {
 /// Hide every explanation box.
 #[tauri::command]
 fn hide_board(app: AppHandle) -> Result<(), String> {
-    for label in ["board", "board-2"] {
+    for label in ["board", "board-2", "board-3"] {
         if let Some(b) = app.get_webview_window(label) {
             b.hide().map_err(|e| e.to_string())?;
         }
@@ -266,22 +266,23 @@ fn set_bar_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Show explanation box `n` (1 or 2). Box 2 is created on first use and sits to the
-/// left of box 1, so a long explanation can spill onto a second page.
+/// Show explanation box `n`. Box 1 is the main explanation (top right). Boxes 2 and 3 hold
+/// zoomed-in sub-concepts: created on first use, smaller, stacked to the left of box 1.
 #[tauri::command]
 fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
     if n <= 1 {
         show_board(app)?;
         return Ok("board".into());
     }
-    let label = "board-2";
+    let n = n.min(3);
+    let label = format!("board-{n}");
     let first = app.get_webview_window("board").ok_or("board window missing")?;
-    let win = match app.get_webview_window(label) {
+    let win = match app.get_webview_window(&label) {
         Some(w) => w,
-        None => tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App("board.html".into()))
-            .title("ARS board 2")
-            .inner_size(BOARD_W, BOARD_H)
-            .min_inner_size(480.0, 320.0)
+        None => tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("board.html".into()))
+            .title(format!("ARS board {n}"))
+            .inner_size(DETAIL_W, DETAIL_H)
+            .min_inner_size(420.0, 280.0)
             .decorations(false)
             .transparent(true)
             .shadow(false)
@@ -296,13 +297,38 @@ fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
             .map_err(|e| e.to_string())?,
     };
     if !win.is_visible().unwrap_or(false) {
+        if !first.is_visible().unwrap_or(false) {
+            show_board(app.clone())?;
+        }
         if let (Ok(p), Ok(s)) = (first.outer_position(), win.outer_size()) {
-            let gap = first.scale_factor().map(|k| (16.0 * k) as i32).unwrap_or(16);
-            let _ = win.set_position(PhysicalPosition::new((p.x - s.width as i32 - gap).max(0), p.y));
+            let k = first.scale_factor().unwrap_or(1.0);
+            let gap = (16.0 * k) as i32;
+            let y = if n == 2 { p.y } else { p.y + s.height as i32 + gap };
+            let _ = win.set_position(PhysicalPosition::new((p.x - s.width as i32 - gap).max(0), y));
         }
         win.show().map_err(|e| e.to_string())?;
     }
-    Ok(label.into())
+    Ok(label)
+}
+
+/// Hide every explanation box.
+#[tauri::command]
+fn hide_board(app: AppHandle) -> Result<(), String> {
+    for label in ["board", "board-2", "board-3"] {
+        if let Some(b) = app.get_webview_window(label) {
+            b.hide().map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// The orb window is exactly as big as what it shows (orb, bubble, settings), so it
+/// never blocks clicks on the apps behind it.
+#[tauri::command]
+fn set_bar_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+    let bar = app.get_webview_window("main").ok_or("main window missing")?;
+    bar.set_size(LogicalSize::new(width.clamp(80.0, 900.0), height.clamp(80.0, 900.0)))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

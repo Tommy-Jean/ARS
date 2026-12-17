@@ -5,7 +5,8 @@
   "windows": [
     "main",
     "board",
-    "board-2"
+    "board-2",
+    "board-3"
   ],
   "permissions": [
     "core:default",

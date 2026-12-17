@@ -63,15 +63,15 @@ describe("Choreographer", () => {
   it("a page break waits for its turn, between sentences", () => {
     const { v, queued } = fakeVoice();
     const order: string[] = [];
-    const c = new Choreographer(v, (cmds) => order.push(`draw:${cmds.length}`), () => 0, (t) => order.push(`page:${t}`));
+    const c = new Choreographer(v, (cmds) => order.push(`draw:${cmds.length}`), () => 0, (sc) => order.push(`${sc.k}:${"t" in sc ? sc.t : ""}`));
     c.say("One.");
     c.draw(line(1));
-    c.page("Part two");
+    c.scene({ k: "zoom", t: "Part two" });
     c.say("Two.");
     c.draw(line(2));
     queued[0].start(1000);
     queued[0].end();
     queued[1].start(1000);
-    expect(order).toEqual(["draw:1", "page:Part two", "draw:1"]);
+    expect(order).toEqual(["draw:1", "zoom:Part two", "draw:1"]);
   });
 });

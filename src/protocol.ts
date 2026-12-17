@@ -10,10 +10,21 @@ export type Color = (typeof COLORS)[number];
 export type Pt = [number, number];
 
 type Dash = { dash?: true };
+export type Area = [number, number, number, number];
+export type GraphNode = { id: string; t: string; c: Color; icon?: string };
+export type GraphEdge = { from: string; to: string; t?: string };
 export type Cmd =
   | { k: "title"; t: string }
   | { k: "say"; t: string }
   | { k: "page"; t: string }
+  | { k: "zoom"; t: string }
+  | { k: "back" }
+  | { k: "note"; t: string }
+  | { k: "graph"; area: Area; dir: "LR" | "TB"; nodes: GraphNode[]; edges: GraphEdge[] }
+  | { k: "icon"; n: string; p: Pt; s: number; c: Color; t?: string }
+  | { k: "math"; tex: string; p: Pt; s: number; c: Color }
+  | { k: "plot"; area: Area; x: [number, number]; y: [number, number]; fns: { f: string; c: Color; t: string }[]; xl: string; yl: string }
+  | { k: "bars"; area: Area; data: [string, number][]; c: Color; unit: string }
   | ({ k: "line" | "arrow"; p: [number, number, number, number]; c: Color; w: number } & Dash)
   | ({ k: "rect"; p: [number, number, number, number]; c: Color; w: number; fill?: true } & Dash)
   | ({ k: "box"; p: [number, number, number, number]; t: string; c: Color; w: number; s: number; fill?: true } & Dash)
@@ -23,7 +34,11 @@ export type Cmd =
   | { k: "text"; p: Pt; t: string; c: Color; s: number }
   | { k: "clear" };
 
-export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "say" } | { k: "page" }>;
+/** Commands that are not drawn but steer the session. */
+export type SceneCmd = Extract<Cmd, { k: "page" } | { k: "zoom" } | { k: "back" }>;
+export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "say" } | { k: "note" } | SceneCmd>;
+
+export const isScene = (c: Cmd): c is SceneCmd => c.k === "page" || c.k === "zoom" || c.k === "back";
 
 /** Collects streamed text and hands back complete lines only. */
 export class LineSplitter {
@@ -53,12 +68,15 @@ const clean = (s: unknown, max: number) =>
   typeof s === "string" ? s.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "";
 
 export function parseLine(line: string): Cmd | null {
-  const m = /^\s*(TITLE|SAY|DRAW|PAGE)\s*:?\s*(.*)$/i.exec(line);
+  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|BACK|NOTE)\b\s*:?\s*(.*)$/i.exec(line);
   if (!m) return null;
   const kind = m[1].toUpperCase();
   const rest = m[2].trim();
   if (kind === "TITLE") return rest ? { k: "title", t: clean(rest, 120) } : null;
   if (kind === "PAGE") return { k: "page", t: clean(rest, 120) };
+  if (kind === "ZOOM") return { k: "zoom", t: clean(rest, 120) };
+  if (kind === "BACK") return { k: "back" };
+  if (kind === "NOTE") return rest ? { k: "note", t: clean(rest, 200) } : null;
   if (kind === "SAY") return rest ? { k: "say", t: clean(rest, 600) } : null;
 
   let o: Record<string, unknown>;
@@ -97,6 +115,40 @@ export function parseLine(line: string): Cmd | null {
       };
     case "page":
       return { k: "page", t: clean(o.t, 120) } as Cmd;
+    case "graph":
+      return parseGraph(o);
+    case "icon": {
+      const n = typeof o.n === "string" ? o.n.trim().toLowerCase() : "";
+      if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(n) || n.length > 40 || p.length < 2) return null;
+      const t = clean(o.t, 40);
+      return { k: "icon", n, p: [X(p[0]), Y(p[1])], s: num(o.s, 24, 160, 64), c: color(o.c, "orange"), ...(t ? { t } : {}) };
+    }
+    case "math": {
+      const tex = typeof o.tex === "string" ? o.tex.trim().slice(0, 240) : "";
+      if (!tex || p.length < 2) return null;
+      return { k: "math", tex, p: [X(p[0]), Y(p[1])], s: num(o.s, 16, 72, 34), c: color(o.c, "white") };
+    }
+    case "plot": {
+      const area = parseArea(o.area);
+      const xr = range(o.x);
+      const yr = range(o.y);
+      const fns = (Array.isArray(o.fns) ? (o.fns as unknown[]) : [])
+        .filter((f): f is Record<string, unknown> => !!f && typeof f === "object")
+        .map((f) => ({ f: typeof f.f === "string" ? f.f.slice(0, 100) : "", c: color(f.c, "blue"), t: clean(f.t, 30) }))
+        .filter((f) => f.f.trim())
+        .slice(0, 4);
+      if (!area || !xr || !yr || !fns.length) return null;
+      return { k: "plot", area, x: xr, y: yr, fns, xl: clean(o.xl, 30), yl: clean(o.yl, 30) };
+    }
+    case "bars": {
+      const area = parseArea(o.area);
+      const data = (Array.isArray(o.data) ? (o.data as unknown[]) : [])
+        .filter((d): d is [unknown, unknown] => Array.isArray(d) && d.length >= 2 && typeof d[1] === "number" && Number.isFinite(d[1]))
+        .map((d) => [clean(d[0], 24), d[1] as number] as [string, number])
+        .slice(0, 12);
+      if (!area || !data.length) return null;
+      return { k: "bars", area, data, c: color(o.c, "orange"), unit: clean(o.unit, 12) };
+    }
     case "path": {
       const d = (Array.isArray(o.d) ? (o.d as unknown[]) : [])
         .filter((q): q is unknown[] => Array.isArray(q) && q.length >= 2)
@@ -114,4 +166,45 @@ export function parseLine(line: string): Cmd | null {
     default:
       return null;
   }
+}
+
+function parseArea(v: unknown): Area | null {
+  if (!Array.isArray(v) || v.length < 4) return null;
+  const a: Area = [X(v[0]), Y(v[1]), num(v[2], 0, BOARD_W), num(v[3], 0, BOARD_H)];
+  return a[2] >= 40 && a[3] >= 40 ? a : null;
+}
+
+function range(v: unknown): [number, number] | null {
+  if (!Array.isArray(v) || v.length < 2) return null;
+  const [a, b] = v;
+  if (typeof a !== "number" || typeof b !== "number" || !Number.isFinite(a) || !Number.isFinite(b) || b <= a) return null;
+  return [a, b];
+}
+
+function parseGraph(o: Record<string, unknown>): Cmd | null {
+  const area = parseArea(o.area);
+  const nodes: GraphNode[] = [];
+  const seen = new Set<string>();
+  for (const n of Array.isArray(o.nodes) ? (o.nodes as unknown[]) : []) {
+    if (!n || typeof n !== "object") continue;
+    const r = n as Record<string, unknown>;
+    const id = clean(r.id, 24);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const icon = typeof r.icon === "string" && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(r.icon) ? r.icon : undefined;
+    nodes.push({ id, t: clean(r.t, 40) || id, c: color(r.c, "orange"), ...(icon ? { icon } : {}) });
+    if (nodes.length === 14) break;
+  }
+  const edges: GraphEdge[] = [];
+  for (const e of Array.isArray(o.edges) ? (o.edges as unknown[]) : []) {
+    if (!Array.isArray(e) || e.length < 2) continue;
+    const from = clean(e[0], 24);
+    const to = clean(e[1], 24);
+    if (!seen.has(from) || !seen.has(to)) continue;
+    const t = clean(e[2], 40);
+    edges.push({ from, to, ...(t ? { t } : {}) });
+    if (edges.length === 24) break;
+  }
+  if (!area || !nodes.length) return null;
+  return { k: "graph", area, dir: o.dir === "TB" ? "TB" : "LR", nodes, edges };
 }

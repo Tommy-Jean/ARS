@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRequest, DEEP_MODEL, FAST_MODEL, DEEPER_PROMPT } from "../src/prompt";
+import { buildRequest, DEEP_MODEL, FAST_MODEL, DEEPER_PROMPT, systemText } from "../src/prompt";
 
 const settings = { fastModel: FAST_MODEL, deepModel: DEEP_MODEL, rate: 1, mode: "teach" as const, voice: "bm_george", wake: true };
 
@@ -11,6 +11,7 @@ describe("buildRequest", () => {
     expect(r.thinking).toEqual({ type: "disabled" });
     expect(r.output_config).toEqual({ effort: "low" });
     expect(r.max_tokens).toBeLessThanOrEqual(4000);
+    expect(r.system[0].cache_control).toEqual({ type: "ephemeral" });
     expect(r).not.toHaveProperty("tools");
     expect(r.messages.at(-1)).toEqual({ role: "user", content: "what is a mutex" });
   });
@@ -31,16 +32,18 @@ describe("buildRequest", () => {
 
   it("system prompt teaches the line protocol and the board size", () => {
     const r = buildRequest({ question: "q", history: [], settings, deep: false });
-    for (const s of ["TITLE", "SAY", "DRAW", "PAGE", "\"box\"", "\"curve\"", "1000", "600", "Screen frames", "Never two SAY lines in a row"]) expect(r.system).toContain(s);
+    for (const s of ["TITLE", "SAY", "DRAW", "PAGE", "ZOOM", "BACK", "NOTE", "\"graph\"", "\"icon\"", "\"math\"", "\"plot\"", "\"bars\"", "1000", "600", "Screen frames", "Never two SAY lines in a row"]) expect(systemText(r)).toContain(s);
     const ideas = buildRequest({ question: "q", history: [], settings: { ...settings, mode: "ideas" }, deep: false });
-    expect(ideas.system).not.toEqual(r.system);
+    expect(systemText(ideas)).not.toEqual(systemText(r));
   });
 
-  it("keeps recent history in order, alternating roles", () => {
-    const history = Array.from({ length: 20 }, (_, i) => ({ role: (i % 2 ? "assistant" : "user") as "user" | "assistant", text: `t${i}` }));
-    const r = buildRequest({ question: "now", history, settings, deep: false });
-    expect(r.messages.length).toBeLessThanOrEqual(9);
+  it("keeps the conversation in order, caches it, and adds remembered notes", () => {
+    const history = Array.from({ length: 40 }, (_, i) => ({ role: (i % 2 ? "assistant" : "user") as "user" | "assistant", text: `t${i}` }));
+    const r = buildRequest({ question: "now", history, settings, deep: false, notes: ["The user is a nursing student"] });
+    expect(r.messages.length).toBeLessThanOrEqual(25);
     expect(r.messages[0].role).toBe("user");
-    expect(r.messages.at(-2)).toEqual({ role: "assistant", content: "t19" });
+    expect(r.messages.at(-2)).toEqual({ role: "assistant", content: [{ type: "text", text: "t39", cache_control: { type: "ephemeral" } }] });
+    expect(r.messages.at(-1)).toEqual({ role: "user", content: "now" });
+    expect(systemText(r)).toContain("The user is a nursing student");
   });
 });

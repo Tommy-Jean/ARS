@@ -26,8 +26,8 @@ export const startWatch = () => call<void>("start_watch");
 export const stopWatch = () => call<void>("stop_watch");
 
 export const showBoard = () => call<void>("show_board");
-/** Show explanation box 1 or 2; resolves to its window label. */
-export const openBoard = (n: 1 | 2) => call<string>("open_board", { n });
+/** Show explanation box 1, 2 or 3; resolves to its window label. */
+export const openBoard = (n: 1 | 2 | 3) => call<string>("open_board", { n });
 export const hideBoard = () => call<void>("hide_board");
 export const setBarSize = (width: number, height: number) => call<void>("set_bar_size", { width, height });
 export const quitApp = () => call<void>("quit_app");
