@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { loadSettings, migrateLegacyKey, saveSettings, type StorageLike } from "../src/settings";
+import { DEFAULT_PERSONA, loadSettings, migrateLegacyKey, saveSettings, type StorageLike } from "../src/settings";
 
 function fakeStorage(initial?: unknown): StorageLike & { raw(): string | null } {
   let v: string | null = initial === undefined ? null : JSON.stringify(initial);
@@ -13,13 +13,13 @@ function fakeStorage(initial?: unknown): StorageLike & { raw(): string | null } 
 describe("settings no longer hold the API key", () => {
   it("loadSettings ignores a stored apiKey and the old single model (moves to Haiku/Sonnet)", () => {
     const s = loadSettings(fakeStorage({ apiKey: "sk-ant-old", model: "claude-sonnet-5-5", rate: 1.2 }));
-    expect(s).toEqual({ fastModel: "claude-haiku-5-5", deepModel: "claude-sonnet-5-5", rate: 1.2, mode: "teach", voice: "bm_george", wake: true });
+    expect(s).toEqual({ fastModel: "claude-haiku-5-5", deepModel: "claude-sonnet-5-5", rate: 1.2, mode: "teach", voice: "bm_george", wake: true, persona: DEFAULT_PERSONA });
     expect("apiKey" in s).toBe(false);
   });
 
   it("loadSettings keeps saved models and mode, and rejects bad values", () => {
-    expect(loadSettings(fakeStorage({ fastModel: "f", deepModel: "d", rate: 1, mode: "ideas", voice: "bf_emma", wake: false })))
-      .toEqual({ fastModel: "f", deepModel: "d", rate: 1, mode: "ideas", voice: "bf_emma", wake: false });
+    expect(loadSettings(fakeStorage({ fastModel: "f", deepModel: "d", rate: 1, mode: "ideas", voice: "bf_emma", wake: false, persona: "grumpy" })))
+      .toEqual({ fastModel: "f", deepModel: "d", rate: 1, mode: "ideas", voice: "bf_emma", wake: false, persona: "grumpy" });
     expect(loadSettings(fakeStorage({ voice: "someone_famous" })).voice).toBe("bm_george");
     expect(loadSettings(fakeStorage({ mode: "weird", rate: "fast" })).mode).toBe("teach");
     expect(loadSettings(fakeStorage("not an object")).rate).toBe(1);
@@ -27,7 +27,7 @@ describe("settings no longer hold the API key", () => {
 
   it("saveSettings never writes a key", () => {
     const st = fakeStorage();
-    saveSettings({ fastModel: "f", deepModel: "d", rate: 1, mode: "teach", voice: "bm_george", wake: true }, st);
+    saveSettings({ fastModel: "f", deepModel: "d", rate: 1, mode: "teach", voice: "bm_george", wake: true, persona: "p" }, st);
     expect(st.raw()).not.toMatch(/apiKey|sk-ant/);
   });
 });

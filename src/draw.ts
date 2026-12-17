@@ -91,6 +91,8 @@ export function durationMs(c: DrawCmd, speedup = 1): number {
     case "math": ms = 380; cap = 900; break;
     case "plot": ms = 400 + c.fns.length * 350; cap = 1800; break;
     case "bars": ms = 200 + c.data.length * 90; cap = 1500; break;
+    case "scene3d": ms = 300 + c.objects.length * 90; cap = 2600; break;
+    case "svg": ms = 1500; cap = 2200; break;
     default: ms = 70 + polylineLength(shapePoints(c)) * 0.35;
   }
   return Math.round(Math.min(cap, Math.max(100, ms)) / Math.max(1, speedup));

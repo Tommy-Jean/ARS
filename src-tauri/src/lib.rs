@@ -311,9 +311,63 @@ fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
     Ok(label)
 }
 
+/// Quit for sure: hide every window at once, ask Tauri to exit cleanly, and if anything
+/// (a model thread, a stuck window) holds the process up, end it after 1.5 s anyway.
+fn quit(app: &AppHandle) {
+    for w in app.webview_windows().values() {
+        let _ = w.hide();
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(1500));
+        std::process::exit(0);
+    });
+    app.exit(0);
+}
+
 #[tauri::command]
 fn quit_app(app: AppHandle) {
-    app.exit(0);
+    quit(&app);
+}
+
+/// Hide explanation boxes 2 and 3 (a new topic starts in box 1 only).
+#[tauri::command]
+fn hide_extra_boards(app: AppHandle) {
+    for label in ["board-2", "board-3"] {
+        if let Some(b) = app.get_webview_window(label) {
+            let _ = b.hide();
+        }
+    }
+}
+
+/// The tray icon: always a way to show/hide ARS or quit it.
+fn add_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::TrayIconBuilder;
+    let toggle = MenuItem::with_id(app, "toggle", "Show / hide ARS", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit ARS", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&toggle, &quit_item])?;
+    let mut tray = TrayIconBuilder::with_id("ars")
+        .tooltip("ARS")
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, e| match e.id.as_ref() {
+            "quit" => quit(app),
+            "toggle" => {
+                if let Some(w) = app.get_webview_window("main") {
+                    if w.is_visible().unwrap_or(true) {
+                        let _ = w.hide();
+                    } else {
+                        let _ = w.show();
+                    }
+                }
+            }
+            _ => {}
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
 }
 
 // --- natural voice (native) ---------------------------------------------------------------
@@ -355,8 +409,10 @@ fn selftest_mode() -> bool {
 #[tauri::command]
 fn selftest_report(app: AppHandle, text: String) {
     if selftest_mode() {
+        // The window then presses its own ✕, the same path as a user quitting; CI checks
+        // that the app actually ends (and doesn't sit there until the timeout).
         println!("=== ARS SELFTEST ===\n{text}\n=== END ===");
-        app.exit(0);
+        let _ = app;
     }
 }
 
@@ -408,6 +464,9 @@ pub fn run() {
         )
         .setup(|app| {
             place_bar(app.handle());
+            if let Err(e) = add_tray(app) {
+                eprintln!("ARS: couldn't add the tray icon ({e})");
+            }
             tauri::async_runtime::spawn(ask::warm_up());
             // Ctrl+Alt+A starts talking, even when ARS isn't focused. Another app may
             // already own it: that must not stop ARS from starting.
@@ -423,7 +482,7 @@ pub fn run() {
             // Closing the bar quits ARS, even though the board window still exists (hidden).
             if window.label() == "main" {
                 if let tauri::WindowEvent::Destroyed = event {
-                    window.app_handle().exit(0);
+                    quit(window.app_handle());
                 }
             }
         })
@@ -440,6 +499,7 @@ pub fn run() {
             hide_board,
             set_bar_size,
             quit_app,
+            hide_extra_boards,
             selftest_mode,
             selftest_report,
             tts_available,

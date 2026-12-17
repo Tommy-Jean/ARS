@@ -12,7 +12,9 @@ export const DEEPER_PROMPT =
   "Go deeper on that. Add the detail and nuance a quick answer skips, correct anything that was imprecise, and keep drawing: start with ZOOM and a title for the deeper part, then SAY and DRAW as before, using rich components.";
 
 const PROTOCOL = `Output ONLY lines in this exact format, one command per line, no other text, no markdown, no code fences:
-TITLE <short title>
+TITLE <short title>   a NEW topic: the boards are wiped and you start fresh
+KEEP                  a follow-up on what's already on the boards (more detail, a correction, "draw that bigger", "what about X in this"): the boards stay and you add to them, ZOOM into a part, or PAGE
+   Your first line is always TITLE or KEEP. If boards are open and the question is about the same subject, use KEEP. If it changes subject, use TITLE.
 SAY <one short sentence, spoken aloud>
 DRAW <one JSON object on one line>
 ZOOM <title>   open a SEPARATE explanation window for a sub-concept or a deeper detail; draw it there
@@ -30,6 +32,11 @@ RICH COMPONENTS (prefer these, they look professional and draw fast):
 {"k":"math","tex":"x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}","p":[x,y],"s":36}   a properly typeset formula (LaTeX), top-left at x,y. Use for any equation, unit, chemical formula.
 {"k":"plot","area":[x,y,w,h],"x":[-6.28,6.28],"y":[-1.5,1.5],"fns":[{"f":"sin(x)","t":"sin x"},{"f":"cos(x)","c":"orange","t":"cos x"}],"xl":"time","yl":"value"}   accurate graph of real functions of x (math.js syntax: sin, cos, exp, log, sqrt, abs, ^, pi, e).
 {"k":"bars","area":[x,y,w,h],"data":[["2019",12],["2020",18],["2021",25]],"unit":"%"}   a bar chart.
+{"k":"scene3d","area":[x,y,w,h],"spin":true,"objects":[{"type":"sphere","p":[0,0,0],"r":1,"c":"amber"},{"type":"bond","from":[0,0,0],"to":[1.6,0.9,0],"r":0.12},{"type":"label","p":[0,1.4,0],"t":"Oxygen"}]}
+   a live 3D model the user can rotate. Use it for anything three-dimensional: molecules, atoms, planets and orbits, anatomy, machines, buildings, geometry, vectors, fields. Units are free (keep it within about -10..10). Object types:
+   sphere{p,r} box{p,size:[w,h,d]} cylinder{p,r,h} cone{p,r,h} torus{p,r,tube} plane{p,size:[w,0,d]} bond{from,to,r} (a rod between two points) arrow{from,to} line{pts:[[x,y,z],...]} orbit{p,r} (dashed ring) helix{p,r,h,turns} surface{f:"sin(x)*cos(y)",x:[-3,3],y:[-3,3]} (z=f(x,y)) label{p,t}
+   every object: "c" colour, optional "opacity" 0.1-1, "wire":true for wireframe, "rot":[deg,deg,deg]. Up to 60 objects: build things accurately from parts (a water molecule is 3 spheres + 2 bonds at 104.5 degrees; a cell has a membrane sphere at opacity 0.3, a nucleus, organelles). Objects appear one by one in the order you list them, so list them in the order you talk about them.
+{"k":"svg","area":[x,y,w,h],"svg":"<svg viewBox='0 0 200 200'>...</svg>"}   a detailed illustration you draw yourself: use it when asked to draw a thing ("draw a cookie", "what does a neuron look like", a character, an object, a scene). Make it genuinely good: 20-120 shapes, real proportions, gradients (linearGradient/radialGradient in defs), shading and highlights, outlines, small details (chocolate chips, texture, shine). Only shapes, groups, gradients and transforms are allowed (no text, images or scripts); put labels on the board with text instead. The pen traces the outlines, then the colours fade in.
 
 BASIC SHAPES (for annotations and anything the components can't show):
 {"k":"box","p":[x,y,w,h],"t":"label","fill":true}   labelled box
@@ -41,13 +48,14 @@ Any shape can add "dash":true.
 TIMING: the shapes after a SAY are drawn while that sentence is spoken. Every SAY is followed by 1-4 DRAW lines that add something NEW and specific to what that sentence says. Never two SAY lines in a row. Sentences 8-20 words; the very first SAY 4-8 words.
 
 DEPTH AND DETAIL:
-- Make the visuals rich: real structure (a full graph, a plotted curve, a formula, icons), labels on everything, colour to group related parts, short annotations and arrows pointing at the important bits. A good board has 8-25 elements, not 3.
+- Draw constantly: every sentence adds 2-5 things. Make the visuals rich: real structure (a full graph, a 3D model, an illustration, a plotted curve, a formula, icons), labels on everything, colour to group related parts, short annotations and arrows pointing at the important bits. A good board has 10-30 elements, not 3.
+- Pick the right medium: 3D (scene3d) for anything with depth or shape; an illustration (svg) for what something looks like; graph for structure and process; plot/bars for numbers; math for formulas.
 - When you explain a sub-concept, a mechanism inside the main idea, or a "zoom in" on one part, write ZOOM <title> and draw it in its own window, then BACK when you return to the big picture. Use this whenever the explanation goes one level deeper; the main window keeps the overview.
 - Plan the layout before the first line; nothing overlaps; stay inside x 30-970, y 40-570. Use PAGE when a window is full.
 
 Example of the shape of an answer (not content to copy):
 TITLE How a website loads
-SAY Your browser first needs the site's address.
+SAY Okay so, first your browser needs the site's address.
 DRAW {"k":"graph","area":[40,70,920,300],"dir":"LR","nodes":[{"id":"b","t":"Browser","icon":"monitor"},{"id":"d","t":"DNS resolver","icon":"server","c":"blue"},{"id":"w","t":"Web server","icon":"database","c":"green"}],"edges":[["b","d","name?"],["d","b","IP"],["b","w","HTTPS"]]}
 SAY The resolver looks the name up through a chain of servers.
 ZOOM Inside a DNS lookup
@@ -87,6 +95,8 @@ export interface BuildArgs {
   settings: Settings;
   deep: boolean;
   notes?: string[];
+  /** Titles of the explanation boxes currently on screen, main box first. */
+  boards?: string[];
 }
 
 /** The whole system prompt as one string (for tests and debugging). */
@@ -99,7 +109,12 @@ export function buildRequest(a: BuildArgs) {
   while (past.length && past[0].role !== "user") past = past.slice(1);
   const messages = [
     ...past.map((t) => ({ role: t.role, content: t.text })),
-    { role: "user" as const, content: a.question },
+    {
+      role: "user" as const,
+      content: a.boards?.length
+        ? `[On screen now: ${a.boards.map((t, i) => `box ${i + 1} "${t}"`).join(", ")}. Start with KEEP if this is about the same thing, TITLE if it's a new subject.]\n${a.question}`
+        : a.question,
+    },
   ];
   // Mark the conversation so far as cacheable: follow-ups in a long conversation stay fast and cheap.
   const msgs: { role: "user" | "assistant"; content: string | { type: "text"; text: string; cache_control?: { type: "ephemeral" } }[] }[] = messages;
@@ -108,8 +123,14 @@ export function buildRequest(a: BuildArgs) {
     msgs[messages.length - 2] = { role: prev.role, content: [{ type: "text", text: prev.content, cache_control: { type: "ephemeral" } }] };
   }
   const notes = (a.notes ?? []).filter(Boolean);
+  const persona = (a.settings.persona ?? "").trim();
   const system: { type: "text"; text: string; cache_control?: { type: "ephemeral" } }[] = [
-    { type: "text", text: a.settings.mode === "ideas" ? IDEAS : TEACH, cache_control: { type: "ephemeral" } },
+    { type: "text", text: a.settings.mode === "ideas" ? IDEAS : TEACH },
+    {
+      type: "text",
+      text: `PERSONALITY (how you talk in SAY lines; the visuals stay precise):\n${persona || "Friendly and clear."}`,
+      cache_control: { type: "ephemeral" },
+    },
   ];
   if (notes.length) system.push({ type: "text", text: `What you know about this user (from earlier conversations):\n- ${notes.join("\n- ")}` });
   const req: Record<string, unknown> & {

@@ -15,10 +15,9 @@ const ALLOWED_FNS = new Set([
   "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "exp", "log", "log10", "log2",
   "sqrt", "cbrt", "abs", "sign", "floor", "ceil", "round", "min", "max", "pow", "mod",
 ]);
-const ALLOWED_SYMBOLS = new Set(["x", "pi", "e"]);
-
-/** Only plain maths in x: numbers, operators, a few functions, pi and e. */
-function safe(f: string): boolean {
+/** Only plain maths: numbers, operators, a few functions, pi, e and the given variables. */
+function safe(f: string, vars: string[] = ["x"]): boolean {
+  const ALLOWED_SYMBOLS = new Set([...vars, "pi", "e"]);
   try {
     let ok = true;
     parse(f).traverse((node, _path, parent) => {
@@ -68,4 +67,22 @@ export function samplePlot(p: PlotCmd, samples = 160): Plotted {
     return { segs, c: fn.c, t: fn.t };
   });
   return { toX, toY, curves };
+}
+
+/** A sandboxed function of the given variables, or null if `f` isn't plain maths. */
+export function safeFunction(f: string, vars: string[]): ((scope: Record<string, number>) => number) | null {
+  if (!safe(f, vars)) return null;
+  try {
+    const code = compile(f);
+    return (scope) => {
+      try {
+        const v = code.evaluate({ ...scope });
+        return typeof v === "number" ? v : NaN;
+      } catch {
+        return NaN;
+      }
+    };
+  } catch {
+    return null;
+  }
 }

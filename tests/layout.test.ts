@@ -73,3 +73,12 @@ describe("samplePlot", () => {
     }
   });
 });
+
+import { safeFunction } from "../src/plot";
+describe("safeFunction (3D surfaces)", () => {
+  it("evaluates functions of x and y and refuses anything else", () => {
+    expect(safeFunction("sin(x)*cos(y)", ["x", "y"])!({ x: Math.PI / 2, y: 0 })).toBeCloseTo(1);
+    expect(safeFunction("z + 1", ["x", "y"])).toBeNull();
+    expect(safeFunction("import({})", ["x", "y"])).toBeNull();
+  });
+});

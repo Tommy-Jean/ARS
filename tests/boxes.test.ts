@@ -35,3 +35,37 @@ describe("BoxRouter", () => {
     expect(r.zoom("Deeper")).toEqual({ box: 2, reset: "Deeper" });
   });
 });
+
+describe("BoxRouter keeps what's on screen", () => {
+  it("knows what each box shows and keeps it for follow-ups", () => {
+    const r = new BoxRouter();
+    expect(r.onScreen()).toEqual([]);
+    r.start("…");
+    r.setTitle("How DNS works");
+    r.zoom("Caching");
+    expect(r.onScreen()).toEqual(["How DNS works", "Caching"]);
+    expect(r.keep()).toEqual({ box: 2 }); // nothing wiped
+    r.back();
+    expect(r.keep()).toEqual({ box: 1 });
+  });
+
+  it("forgets closed boxes", () => {
+    const r = new BoxRouter();
+    r.start("A");
+    r.zoom("B");
+    r.closed(2);
+    expect(r.onScreen()).toEqual(["A"]);
+    expect(r.current).toBe(1);
+    r.closed(1);
+    expect(r.onScreen()).toEqual([]);
+    expect(r.keep()).toEqual({ box: 1 }); // a follow-up reopens box 1
+  });
+
+  it("a new topic wipes everything", () => {
+    const r = new BoxRouter();
+    r.start("A");
+    r.zoom("B");
+    expect(r.start("C")).toEqual({ box: 1, reset: "C" });
+    expect(r.onScreen()).toEqual(["C"]);
+  });
+});

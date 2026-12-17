@@ -10,6 +10,8 @@ import { durationMs, partialPolyline, planBatch, polylineLength, roundRectPoints
 import { layoutGraph } from "./layout";
 import { samplePlot } from "./plot";
 import { hideBoard } from "./bridge";
+import { Scene3D } from "./scene3d";
+import { cleanSvg } from "./svgclean";
 
 const INK: Record<Color, string> = {
   orange: "#ff9a2e", amber: "#ffc857", red: "#ff5a3c", blue: "#6cb6ff",
@@ -18,14 +20,17 @@ const INK: Record<Color, string> = {
 const FONT = '"Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace';
 
 // --- primitives --------------------------------------------------------------------------
-type Prim =
-  | { t: "stroke"; pts: Pt[]; c: Color; w: number; dash?: boolean; head?: boolean }
+type Prim = (
+  | { t: "stroke"; pts: Pt[]; c: Color; w: number; dash?: boolean; head?: boolean; css?: string }
   | { t: "fill"; path: Pt[]; c: Color; alpha: number }
   | { t: "text"; x: number; y: number; s: string; c: Color; size: number; align?: CanvasTextAlign; bg?: boolean }
-  | { t: "image"; img: CanvasImageSource; x: number; y: number; w: number; h: number };
+  | { t: "image"; img: CanvasImageSource; x: number; y: number; w: number; h: number; fade?: boolean }
+  | { t: "three"; s3: Scene3D; area: [number, number, number, number] }
+) & { wt?: number };
 
 const weight = (p: Prim): number =>
-  p.t === "stroke" ? Math.max(8, polylineLength(p.pts)) : p.t === "text" ? 10 + p.s.length * 9 : p.t === "image" ? p.w : 0;
+  p.wt ??
+  (p.t === "stroke" ? Math.max(8, polylineLength(p.pts)) : p.t === "text" ? 10 + p.s.length * 9 : p.t === "image" ? p.w : p.t === "three" ? 600 : 0);
 
 // --- SVG geometry, for icons: sample any SVG shape into polylines (one per sub-path) ------------
 const svgNS = "http://www.w3.org/2000/svg";
@@ -139,6 +144,91 @@ async function mathPrims(tex: string, x: number, y: number, size: number, c: Col
   return [{ t: "image", img, x, y, w: w * scale, h: h * scale }];
 }
 
+// --- illustrations: the model's SVG, sanitised, traced by the pen, then coloured in -------------
+async function illustration(src: string, area: [number, number, number, number]): Promise<Prim[]> {
+  const clean = cleanSvg(src);
+  if (!clean) return [{ t: "text", x: area[0], y: area[1] + 30, s: "(couldn't draw that one)", c: "dim", size: 18 }];
+  const holder = document.createElement("div");
+  holder.style.cssText = "position:absolute;left:-10000px;top:0;visibility:hidden";
+  holder.innerHTML = clean; // sanitised: shapes and gradients only
+  document.body.appendChild(holder);
+  const svgEl = holder.querySelector("svg") as SVGSVGElement;
+  const vb = svgEl.viewBox.baseVal;
+  const vx = vb && vb.width ? vb.x : 0;
+  const vy = vb && vb.width ? vb.y : 0;
+  const vw = vb && vb.width ? vb.width : Number(svgEl.getAttribute("width")) || 100;
+  const vh = vb && vb.height ? vb.height : Number(svgEl.getAttribute("height")) || 100;
+  svgEl.setAttribute("width", String(vw));
+  svgEl.setAttribute("height", String(vh));
+  const [ax, ay, aw, ah] = area;
+  const k = Math.min(aw / vw, ah / vh);
+  const ox = ax + (aw - vw * k) / 2;
+  const oy = ay + (ah - vh * k) / 2;
+
+  const strokes: Prim[] = [];
+  const shapes = Array.from(svgEl.querySelectorAll("path,circle,ellipse,rect,line,polyline,polygon"))
+    .filter((el) => !el.closest("defs,clipPath,clippath"))
+    .slice(0, 300) as SVGGeometryElement[];
+  for (const el of shapes) {
+    let len = 0;
+    try {
+      len = el.getTotalLength();
+    } catch {
+      continue;
+    }
+    if (!(len > 0)) continue;
+    const ctm = el.getCTM();
+    const n = Math.max(6, Math.min(70, Math.ceil((len * k) / 5)));
+    const step = len / n;
+    const paint = (a: string | null) => (a && a !== "none" && !a.startsWith("url(") ? a : null);
+    const css = paint(el.getAttribute("stroke")) ?? paint(el.getAttribute("fill")) ?? INK.dim;
+    let cur: Pt[] = [];
+    let prev: DOMPoint | null = null;
+    const flush = () => {
+      if (cur.length >= 2) strokes.push({ t: "stroke", pts: cur, c: "white", w: 1.6, css });
+      cur = [];
+    };
+    for (let i = 0; i <= n; i++) {
+      let q = el.getPointAtLength(step * i);
+      if (ctm) q = q.matrixTransform(ctm);
+      if (prev && Math.hypot(q.x - prev.x, q.y - prev.y) > step * 3 + 1) flush(); // a jump between sub-paths
+      cur.push([ox + (q.x + vx) * k, oy + (q.y + vy) * k]);
+      prev = q;
+    }
+    flush();
+  }
+  holder.remove();
+
+  const img = new Image();
+  const sized = clean
+    .replace(/^<svg([^>]*?)\swidth="[^"]*"/, "<svg$1")
+    .replace(/^<svg([^>]*?)\sheight="[^"]*"/, "<svg$1")
+    .replace(/^<svg /, `<svg width="${Math.round(vw * k * 2)}" height="${Math.round(vh * k * 2)}" `);
+  img.src = URL.createObjectURL(new Blob([sized], { type: "image/svg+xml" }));
+  const prims: Prim[] = strokes;
+  const sketchWeight = strokes.reduce((a, p) => a + weight(p), 0);
+  try {
+    await img.decode();
+    prims.push({ t: "image", img, x: ox, y: oy, w: vw * k, h: vh * k, fade: true, wt: Math.max(200, sketchWeight * 0.45) });
+  } catch {
+    /* keep the sketch */
+  }
+  return prims;
+}
+
+// --- 3D scenes: live WebGL views laid over the board -----------------------------------------------
+const scenes: { s3: Scene3D; area: [number, number, number, number] }[] = [];
+function placeScenes(): void {
+  const dpr = window.devicePixelRatio || 1;
+  for (const { s3, area } of scenes) {
+    const [x, y, w, h] = area;
+    s3.place((x * view.k + view.ox) / dpr, (y * view.k + view.oy) / dpr, (w * view.k) / dpr, (h * view.k) / dpr);
+  }
+}
+function clearScenes(): void {
+  while (scenes.length) scenes.pop()!.s3.dispose();
+}
+
 // --- compile each command to primitives ------------------------------------------------------
 function textW(s: string, size: number): number {
   ctx.font = `${size}px ${FONT}`;
@@ -189,6 +279,17 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
     }
     case "math":
       return mathPrims(c.tex, c.p[0], c.p[1], c.s, c.c);
+    case "scene3d": {
+      const s3 = new Scene3D(c.objects, c.camera, c.spin);
+      s3.reveal(0);
+      scenes.push({ s3, area: c.area });
+      while (scenes.length > 3) scenes.shift()!.s3.dispose(); // WebGL contexts are limited
+      stage.appendChild(s3.el);
+      placeScenes();
+      return [{ t: "three", s3, area: c.area }];
+    }
+    case "svg":
+      return illustration(c.svg, c.area);
     case "graph": {
       const L = layoutGraph(c);
       const prims: Prim[] = [];
@@ -280,6 +381,7 @@ function fit(): void {
   const pad = 14;
   const k = Math.min((r.width - pad * 2) / BOARD_W, (r.height - pad * 2) / BOARD_H);
   view = { k: k * dpr, ox: ((r.width - BOARD_W * k) / 2) * dpr, oy: ((r.height - BOARD_H * k) / 2) * dpr };
+  placeScenes();
   render(performance.now());
 }
 new ResizeObserver(fit).observe(stage);
@@ -301,7 +403,7 @@ function drawPrim(p: Prim, f: number): Pt | null {
   if (p.t === "stroke") {
     const part = f >= 1 ? p.pts : partialPolyline(p.pts, f);
     if (part.length < 2) return part[0] ?? null;
-    ctx.strokeStyle = INK[p.c];
+    ctx.strokeStyle = p.css ?? INK[p.c];
     ctx.lineWidth = p.w;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
@@ -349,10 +451,21 @@ function drawPrim(p: Prim, f: number): Pt | null {
     ctx.textAlign = "start";
     return [p.x + ctx.measureText(shown).width, p.y - p.size * 0.35];
   }
-  // image: revealed left to right
+  if (p.t === "three") {
+    p.s3.reveal(f);
+    return null;
+  }
+  if (p.img instanceof HTMLImageElement && !(p.img.complete && p.img.naturalWidth > 0)) return null;
+  if (p.fade) {
+    // illustrations: colour fades in over the pen sketch
+    ctx.globalAlpha = Math.min(1, f);
+    ctx.drawImage(p.img, p.x, p.y, p.w, p.h);
+    ctx.globalAlpha = 1;
+    return null;
+  }
+  // formulas: revealed left to right
   const w = p.w * Math.min(1, f);
   if (w <= 0) return null;
-  if (p.img instanceof HTMLImageElement && !(p.img.complete && p.img.naturalWidth > 0)) return null;
   ctx.save();
   ctx.beginPath();
   ctx.rect(p.x, p.y - 2, w, p.h + 4);
@@ -381,7 +494,7 @@ function drawPrims(prims: Prim[], total: number, f: number): Pt | null {
     const pf = w === 0 ? (budget > 0 ? 1 : 0) : Math.max(0, Math.min(1, budget / w));
     if (pf <= 0 && w > 0) break;
     const t = safeDraw(p, pf);
-    if (t) tip = t;
+    if (t && Number.isFinite(t[0]) && Number.isFinite(t[1])) tip = t;
     budget -= w;
   }
   return f >= 1 ? null : tip;
@@ -414,7 +527,10 @@ async function next(): Promise<void> {
   loading = true;
   const prims = await j.prims.catch(() => [] as Prim[]);
   loading = false;
-  if (j.cmd.k === "clear") done = [];
+  if (j.cmd.k === "clear") {
+    done = [];
+    clearScenes();
+  }
   cur = { prims, total: prims.reduce((a, p) => a + weight(p), 0) || 1, t0: performance.now(), dur: j.dur, clear: j.cmd.k === "clear" };
   kick();
 }
@@ -457,8 +573,12 @@ function setStatus(text: string, kind: "thinking" | "live" | "done" | "error" | 
 
 deeper.addEventListener("click", () => void emit("ars:deeper"));
 $("close").addEventListener("click", () => {
-  void emit("ars:board-closed");
-  void hideBoard().catch(() => {});
+  void emit("ars:board-closed", me.label);
+  // Box 1 closes the whole explanation; boxes 2 and 3 close just themselves. Hide directly,
+  // and fall back to the app command.
+  const w = getCurrentWebviewWindow();
+  if (w.label === "board") void hideBoard().catch(() => w.hide().catch(() => {}));
+  else void w.hide().catch(() => hideBoard().catch(() => {}));
 });
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") void emit("ars:cancel");
@@ -467,6 +587,7 @@ window.addEventListener("keydown", (e) => {
 // --- events from the orb (sent to this window only) ----------------------------------------------
 const me = getCurrentWebviewWindow();
 void me.listen<{ title?: string }>("board:reset", (e) => {
+  clearScenes();
   done = [];
   jobs = [];
   cur = null;

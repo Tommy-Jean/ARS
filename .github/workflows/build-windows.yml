@@ -75,8 +75,12 @@ jobs:
         shell: bash
         continue-on-error: true
         run: |
-          ARS_SELFTEST=1 timeout 300 ./src-tauri/target/release/ars.exe > selftest.txt 2>&1 || echo "exit code $?"
+          start=$(date +%s)
+          code=0
+          ARS_SELFTEST=1 timeout 300 ./src-tauri/target/release/ars.exe > selftest.txt 2>&1 || code=$?
           cat selftest.txt
+          echo "app ran $(( $(date +%s) - start )) s, exit code $code"
+          if [ $code -eq 124 ]; then echo "::error::ARS did not quit when its ✕ was pressed"; exit 1; fi
       - uses: actions/upload-artifact@v4
         with:
           name: ARS-windows-installer

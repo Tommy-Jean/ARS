@@ -1,30 +1,66 @@
 // Which explanation box the drawing goes to. Box 1 is the main explanation; ZOOM opens a
 // separate box for a sub-concept (up to 3 boxes), BACK returns to the box it came from.
-export type BoxAction = { box: 1 | 2 | 3; reset?: string };
+// The router also remembers what each box is showing, so a follow-up question can KEEP
+// the drawings and add to them instead of starting over.
+export type Box = 1 | 2 | 3;
+export type BoxAction = { box: Box; reset?: string };
 
 export class BoxRouter {
-  private stack: (1 | 2 | 3)[] = [1];
+  private stack: Box[] = [1];
+  private titles: Record<Box, string | null> = { 1: null, 2: null, 3: null };
 
-  get current(): 1 | 2 | 3 {
+  get current(): Box {
     return this.stack[this.stack.length - 1];
   }
 
+  /** A new topic: box 1, wiped. */
   start(title: string): BoxAction {
     this.stack = [1];
+    this.titles = { 1: title, 2: null, 3: null };
     return { box: 1, reset: title };
   }
 
+  /** A follow-up: stay on the current box (reopening it if it was closed), nothing wiped. */
+  keep(): BoxAction {
+    if (this.titles[this.current] === null) this.titles[this.current] = "…";
+    return { box: this.current };
+  }
+
   page(title: string): BoxAction {
+    this.titles[this.current] = title;
     return { box: this.current, reset: title };
   }
 
   zoom(title: string): BoxAction {
-    if (this.stack.length < 3) this.stack.push((this.stack.length + 1) as 2 | 3);
+    if (this.stack.length < 3) this.stack.push((this.stack.length + 1) as Box);
+    this.titles[this.current] = title;
     return { box: this.current, reset: title };
   }
 
   back(): BoxAction {
     if (this.stack.length > 1) this.stack.pop();
     return { box: this.current };
+  }
+
+  /** The model named what the current box shows. */
+  setTitle(t: string): void {
+    this.titles[this.current] = t;
+  }
+
+  /** A box was closed (closing box 1 closes the whole explanation). */
+  closed(box: Box): void {
+    if (box === 1) {
+      this.stack = [1];
+      this.titles = { 1: null, 2: null, 3: null };
+      return;
+    }
+    this.titles[box] = null;
+    this.stack = this.stack.filter((b) => b !== box);
+  }
+
+  /** Titles of the boxes on screen, box 1 first. Empty when nothing is showing. */
+  onScreen(): string[] {
+    if (this.titles[1] === null) return [];
+    return ([1, 2, 3] as Box[]).map((b) => this.titles[b]).filter((t): t is string => t !== null);
   }
 }

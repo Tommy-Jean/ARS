@@ -7,4 +7,5 @@ export interface Settings {
   mode: Mode;
   voice: string;
   wake: boolean;
+  persona: string;
 }

@@ -14,7 +14,7 @@ for (const bad of ["tauri-plugin-fs", "tauri-plugin-shell", "tauri-plugin-dialog
 if (/features\s*=\s*\[[^\]]*protocol-asset/.test(cargo)) problems.push("Cargo.toml enables protocol-asset (serves local files)");
 
 // core:default, plus dragging the frameless bar and board (no file, shell or network access).
-const allowedPerms = new Set(["core:default", "core:window:allow-start-dragging"]);
+const allowedPerms = new Set(["core:default", "core:window:allow-start-dragging", "core:window:allow-hide"]);
 for (const f of readdirSync("src-tauri/capabilities")) {
   const cap = JSON.parse(read(`src-tauri/capabilities/${f}`));
   for (const p of cap.permissions ?? []) {
@@ -26,7 +26,8 @@ for (const f of readdirSync("src-tauri/capabilities")) {
 const rust = readdirSync("src-tauri/src").filter((f) => f.endsWith(".rs"));
 for (const f of rust) {
   const src = read(`src-tauri/src/${f}`).split("#[cfg(test)]")[0];
-  for (const pat of [/std::fs/, /tokio::fs/, /\bFile::(open|create)/, /read_dir/, /std::process/, /Command::new/, /tauri_plugin_(fs|shell|dialog|opener|process)/]) {
+  // std::process::exit (to quit) is fine; starting other programs is not.
+  for (const pat of [/std::fs/, /tokio::fs/, /\bFile::(open|create)/, /read_dir/, /std::process(?!::exit\b)/, /Command::new/, /tauri_plugin_(fs|shell|dialog|opener|process)/]) {
     if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat}`);
   }
 }

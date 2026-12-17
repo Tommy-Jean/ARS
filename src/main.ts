@@ -3,9 +3,10 @@
 import { emitTo, listen as onEvent } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  askStream, clearApiKey, hasApiKey, hideBoard, inApp, openBoard, quitApp, setApiKey, setBarSize, startWatch, stopWatch,
+  askStream, clearApiKey, hasApiKey, hideBoard, hideExtraBoards, inApp, openBoard, quitApp, setApiKey, setBarSize, startWatch,
+  stopWatch,
 } from "./bridge";
-import { BoxRouter, type BoxAction } from "./boxes";
+import { BoxRouter, type Box, type BoxAction } from "./boxes";
 import { Choreographer } from "./choreo";
 import { Memory } from "./memory";
 import { isScene, type SceneCmd } from "./protocol";
@@ -13,7 +14,7 @@ import { Mic } from "./mic";
 import { Orb, type OrbMode } from "./orb";
 import { buildRequest, DEEPER_PROMPT } from "./prompt";
 import { runAnswer } from "./session";
-import { loadSettings, migrateLegacyKey, saveSettings } from "./settings";
+import { DEFAULT_PERSONA, loadSettings, migrateLegacyKey, saveSettings } from "./settings";
 import { Speaker, VOICES } from "./speaker";
 import type { Mode } from "./types";
 
@@ -102,6 +103,15 @@ function applyBox(a: BoxAction): void {
     return label;
   });
 }
+// A box's ✕ was pressed: forget what it showed.
+if (inApp()) {
+  void onEvent<string>("ars:board-closed", (e) => {
+    const n = e.payload === "board-2" ? 2 : e.payload === "board-3" ? 3 : 1;
+    router.closed(n as Box);
+    boxChain = boxChain.then((label) => (n === 1 || label === e.payload ? "board" : label));
+  });
+}
+
 function scene(sc: SceneCmd): void {
   if (sc.k === "zoom") applyBox(router.zoom(sc.t || "…"));
   else if (sc.k === "back") applyBox(router.back());
@@ -151,7 +161,11 @@ async function ask(question: string, deep = false): Promise<void> {
   setDeeper(false, deep);
   setOrb("thinking");
   show(deep ? "Thinking it through…" : `“${question}”`, deep ? settings.deepModel : watching ? "looking at your screen…" : "thinking…");
-  if (!deep) applyBox(router.start("…"));
+  // With drawings already up, wait for the model's first line: KEEP adds to them, TITLE
+  // means a new subject and wipes them. With nothing up, start a fresh box right away.
+  const boards = router.onScreen();
+  let pendingStart = boards.length > 0;
+  if (!pendingStart) applyBox(deep ? router.keep() : router.start("…"));
   toBox("board:status", { text: deep ? "thinking deeper…" : "thinking…", kind: "thinking" });
 
   const c = new Choreographer(
@@ -175,17 +189,28 @@ async function ask(question: string, deep = false): Promise<void> {
   let first = true;
   try {
     const res = await runAnswer({
-      body: buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes() }),
+      body: buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boards }),
       frames: watching,
       stream: askStream,
       signal: ctl.signal,
       onCmd: (cmd) => {
         if (my !== gen) return;
+        if (pendingStart) {
+          pendingStart = false;
+          if (cmd.k === "title" && !deep) {
+            void hideExtraBoards().catch(() => {});
+            applyBox(router.start(cmd.t));
+          } else applyBox(router.keep());
+        }
         if (first) {
           first = false;
           toBox("board:status", { text: "explaining", kind: "live" });
         }
-        if (cmd.k === "title") toBox("board:title", cmd.t);
+        if (cmd.k === "keep") return;
+        if (cmd.k === "title") {
+          router.setTitle(cmd.t);
+          toBox("board:title", cmd.t);
+        }
         else if (cmd.k === "say") c.say(cmd.t);
         else if (cmd.k === "note") memory.addNote(cmd.t);
         else if (isScene(cmd)) c.scene(cmd);
@@ -301,6 +326,8 @@ $("new-topic").addEventListener("click", () => {
   cancel();
   memory.newTopic();
   setDeeper(false);
+  router.closed(1);
+  boxChain = boxChain.then(() => "board");
   void hideBoard().catch(() => {});
   setOrb("idle");
   show("New topic. I still remember your notes.", "");
@@ -355,6 +382,7 @@ function openSettings(message?: string): void {
   $<HTMLSelectElement>("mode").value = settings.mode;
   $<HTMLInputElement>("rate").value = String(settings.rate);
   $<HTMLInputElement>("wake").checked = settings.wake;
+  $<HTMLTextAreaElement>("persona").value = settings.persona;
   voiceSel.value = settings.voice;
   renderKeyState();
   renderNotes();
@@ -416,6 +444,7 @@ settingsForm.addEventListener("submit", async (e) => {
     rate: Number($<HTMLInputElement>("rate").value) || 1,
     voice: voiceSel.value,
     wake: $<HTMLInputElement>("wake").checked,
+    persona: $<HTMLTextAreaElement>("persona").value.trim() || DEFAULT_PERSONA,
   };
   saveSettings(settings);
   speaker.voice = settings.voice;
@@ -482,7 +511,9 @@ async function selfTest(): Promise<void> {
   lines.push(`settled after ${((performance.now() - t0) / 1000).toFixed(1)} s: voice ${speaker.state}, ears ${mic.recognizerReady ? "ready" : "not ready"}`);
   lines.push(...speaker.log, ...mic.log);
   lines.push(await voiceCheck());
+  lines.push("quitting by pressing ✕ on the orb…");
   await invoke("selftest_report", { text: lines.join("\n") });
+  $("close").click();
 }
 void (async () => {
   if (!inApp()) return;

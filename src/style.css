@@ -15,7 +15,12 @@ html, body { margin: 0; background: transparent; overflow: hidden; font: 14px/1.
 /* The orb */
 #orb-wrap { width: 160px; display: flex; flex-direction: column; align-items: center; flex: none; }
 #orb { width: 128px; height: 128px; image-rendering: pixelated; cursor: pointer; filter: drop-shadow(0 0 10px rgba(255, 120, 20, 0.35)); }
-#menu { display: flex; gap: 2px; height: 26px; opacity: 0; transition: opacity 0.15s; }
+/* Always faintly visible, on a solid backing: fully transparent pixels of a transparent window
+   can let clicks fall through to the app underneath. */
+#menu {
+  display: flex; gap: 2px; height: 26px; opacity: 0.45; transition: opacity 0.15s;
+  background: rgba(16, 9, 4, 0.72); border-radius: 13px; padding: 0 4px;
+}
 #root:hover #menu, #menu:focus-within { opacity: 1; }
 #menu button { width: 24px; height: 24px; padding: 0; display: grid; place-items: center; font-size: 13px; line-height: 1;
   color: var(--text); background: rgba(20, 9, 2, 0.92); border: 1px solid var(--line); border-radius: 3px; cursor: pointer; }
@@ -53,3 +58,8 @@ html, body { margin: 0; background: transparent; overflow: hidden; font: 14px/1.
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 input[type="range"] { accent-color: var(--accent); }
 .check-out { white-space: pre-wrap; font: 12px/1.45 var(--mono); color: var(--text); background: #170b03; border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0; max-height: 160px; overflow: auto; user-select: text; }
+
+#settings textarea {
+  width: 100%; box-sizing: border-box; resize: vertical; font: inherit; font-size: 12px; line-height: 1.35;
+  background: rgba(0, 0, 0, 0.35); color: inherit; border: 1px solid rgba(255, 154, 46, 0.35); border-radius: 6px; padding: 6px;
+}
