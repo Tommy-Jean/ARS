@@ -311,26 +311,6 @@ fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
     Ok(label)
 }
 
-/// Hide every explanation box.
-#[tauri::command]
-fn hide_board(app: AppHandle) -> Result<(), String> {
-    for label in ["board", "board-2", "board-3"] {
-        if let Some(b) = app.get_webview_window(label) {
-            b.hide().map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
-
-/// The orb window is exactly as big as what it shows (orb, bubble, settings), so it
-/// never blocks clicks on the apps behind it.
-#[tauri::command]
-fn set_bar_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
-    let bar = app.get_webview_window("main").ok_or("main window missing")?;
-    bar.set_size(LogicalSize::new(width.clamp(80.0, 900.0), height.clamp(80.0, 900.0)))
-        .map_err(|e| e.to_string())
-}
-
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
