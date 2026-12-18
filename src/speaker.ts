@@ -45,6 +45,10 @@ export class Speaker implements Voice {
   private nextId = 1;
   private scratch = new Float32Array(1024);
 
+  /** Short "first words" in the current voice, made ahead of time so they play instantly. */
+  private fillers = new Map<string, AudioBuffer[]>();
+  private lastFiller = -1;
+
   /** Kokoro: phonemes and voice style here, the model itself runs natively in the app (Rust). */
   private tts: { generate(text: string, o: { voice: string; speed: number }): Promise<{ audio: Float32Array; sampling_rate: number }> } | null = null;
 
@@ -249,6 +253,49 @@ export class Speaker implements Voice {
     return Math.min(1, Math.sqrt(s / this.scratch.length) * 5);
   }
 
+  private fillerKey(): string {
+    return `${this.voice}|${this.speed}`;
+  }
+
+  /**
+   * Make the short first-word clips in the current voice. Runs only while nothing else is
+   * being said or generated, so it never delays a real answer.
+   */
+  async prepareFillers(phrases: string[]): Promise<void> {
+    const key = this.fillerKey();
+    if (this.fillers.get(key)?.length === phrases.length) return;
+    const made: AudioBuffer[] = [];
+    for (const phrase of phrases) {
+      for (let waited = 0; this.queue.length || this.generationBusy; waited++) {
+        if (waited > 600) return;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      if (!this.tts || this.state !== "ready" || key !== this.fillerKey()) return;
+      try {
+        const a = await this.generate(phrase);
+        const buf = this.audio().createBuffer(1, a.samples.length, a.rate);
+        buf.copyToChannel(a.samples as Float32Array<ArrayBuffer>, 0);
+        made.push(buf);
+        this.fillers.set(key, made.slice());
+      } catch {
+        /* skip this one */
+      }
+      this.pump();
+    }
+  }
+
+  /** Play one first-word clip right now, ahead of the answer. False if none is ready. */
+  filler(): boolean {
+    const clips = this.fillers.get(this.fillerKey());
+    if (!clips?.length || this.playing || this.queue.length || this.state !== "ready") return false;
+    let i = Math.floor(Math.random() * clips.length);
+    if (clips.length > 1 && i === this.lastFiller) i = (i + 1) % clips.length;
+    this.lastFiller = i;
+    this.queue.push({ id: this.nextId++, text: "", buffer: clips[i], onStart: () => {}, onEnd: () => {} });
+    this.pump();
+    return true;
+  }
+
   /** Generate one sentence without playing it (the voice check). */
   synthesize(text: string): Promise<{ samples: Float32Array; rate: number; genMs: number }> {
     if (!this.tts || this.state !== "ready") return Promise.reject(new Error(`the natural voice is ${this.state}`));
@@ -257,7 +304,12 @@ export class Speaker implements Voice {
       this.generationStalled = this.generationBusy;
       reject(new Error("Natural voice timed out"));
     }, SENTENCE_TIMEOUT_MS); });
-    return Promise.race([this.generate(text), deadline]).finally(() => {
+    // Wait for anything already being generated (e.g. the first-word clips) instead of failing.
+    const run = (async () => {
+      for (let i = 0; this.generationBusy && i < 60; i++) await new Promise((r) => setTimeout(r, 100));
+      return this.generate(text);
+    })();
+    return Promise.race([run, deadline]).finally(() => {
       clearTimeout(timeout); this.pump();
     });
   }

@@ -6,18 +6,22 @@ function fakeStorage(initial?: unknown): StorageLike & { raw(): string | null } 
   return { getItem: () => v, setItem: (_k, val) => void (v = val), raw: () => v };
 }
 
-describe("OpenAI settings migration", () => {
-  it("switches both saved Claude models to Sol without losing personality, voice or speed", () => {
-    const s = loadSettings(fakeStorage({apiKey:"sk-ant-old",fastModel:"claude-haiku-5-5",deepModel:"claude-fable-5-2",rate:1.2,voice:"bf_emma",persona:"Be concise"}));
-    expect(s).toEqual({fastModel:"gpt-6.2-sol",deepModel:"gpt-6.2-sol",rate:1.2,mode:"teach",voice:"bf_emma",wake:true,persona:"Be concise"});
-    expect("apiKey" in s).toBe(false);
+describe("settings", () => {
+  it("moves settings saved by the GPT-only build back to Haiku and Sonnet, keeping everything else", () => {
+    const s = loadSettings(fakeStorage({fastModel:"gpt-6.2-sol",deepModel:"gpt-6.2-sol",rate:1.2,voice:"bf_emma",persona:"Be concise"}));
+    expect(s).toEqual({fastModel:"claude-haiku-5-5",deepModel:"claude-sonnet-5-5",rate:1.2,mode:"teach",voice:"bf_emma",wake:true,persona:"Be concise"});
   });
-  it("preserves valid GPT model IDs and non-key settings", () => {
-    const s = loadSettings(fakeStorage({fastModel:"gpt-6.2-sol",deepModel:"gpt-6.2-astra",rate:1,mode:"ideas",voice:"bf_emma",wake:false,persona:"grumpy"}));
-    expect(s.deepModel).toBe("gpt-6.2-astra");
+  it("after that, keeps any Claude or GPT model the user picked", () => {
+    const st = fakeStorage();
+    saveSettings({...loadSettings(st), fastModel:"gpt-6.2-sol", deepModel:"claude-opus-5-5", mode:"ideas", wake:false, persona:"grumpy"}, st);
+    const s = loadSettings(st);
+    expect(s.fastModel).toBe("gpt-6.2-sol");
+    expect(s.deepModel).toBe("claude-opus-5-5");
     expect(s.persona).toBe("grumpy");
     expect(s.wake).toBe(false);
     expect(s.mode).toBe("ideas");
+    saveSettings({...s, fastModel:"llama-3"}, st);
+    expect(loadSettings(st).fastModel).toBe("claude-haiku-5-5");
     expect(loadSettings(fakeStorage({voice:"someone_famous"})).voice).toBe("bm_george");
     expect(loadSettings(fakeStorage("not an object")).persona).toBe(DEFAULT_PERSONA);
   });
@@ -26,7 +30,7 @@ describe("OpenAI settings migration", () => {
     saveSettings(loadSettings(st),st);
     expect(st.raw()).not.toMatch(/apiKey|sk-ant/);
   });
-  it("removes the old plaintext key without importing it as OpenAI, keeping unrelated settings", () => {
+  it("removes an old plaintext key from web storage, keeping unrelated settings", () => {
     const st = fakeStorage({apiKey:"sk-ant-old",rate:1.2,model:"claude-haiku-5-5"});
     expect(discardLegacyKey(st)).toBe(true);
     expect(JSON.parse(st.raw()!)).toEqual({rate:1.2,model:"claude-haiku-5-5"});

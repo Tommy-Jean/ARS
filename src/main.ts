@@ -3,18 +3,20 @@
 import { emitTo, listen as onEvent } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  askStream, clearApiKey, hasApiKey, hideBoard, hideExtraBoards, inApp, openBoard, quitApp, setApiKey, setBarSize, startWatch,
-  stopWatch, showScreenMarks, clearScreenMarks,
+  askStream, clearApiKey, folderAdd, folderList, folderRead, folderRemove, foldersList, hasApiKey, hideBoard, hideExtraBoards,
+  inApp, openBoard, openUrl, PROVIDER_NAME, providerOf, quitApp, setApiKey, setBarSize, startWatch, stopWatch,
+  showScreenMarks, clearScreenMarks, type ProviderId,
 } from "./bridge";
 import { BoxRouter, type Box, type BoxAction } from "./boxes";
 import { Choreographer } from "./choreo";
 import { Memory } from "./memory";
-import { isScene, type SceneCmd, type ScreenMark } from "./protocol";
+import { isAction, isScene, type DrawCmd, type SceneCmd, type ScreenMark } from "./protocol";
+import { describeDraw } from "./describe";
 import { Mic } from "./mic";
 import { Orb, type OrbMode } from "./orb";
-import { buildRequest, DEEPER_PROMPT } from "./prompt";
+import { buildRequest, DEEPER_PROMPT, type Turn } from "./prompt";
 import { answerDiagnostics, runAnswer, type Answer } from "./session";
-import { DEFAULT_PERSONA, loadSettings, discardLegacyKey, saveSettings } from "./settings";
+import { DEFAULT_PERSONA, loadSettings, discardLegacyKey, MODEL_ID, saveSettings } from "./settings";
 import { wantsScreen } from "./screen-context";
 import { Speaker, VOICES } from "./speaker";
 import type { Mode } from "./types";
@@ -34,16 +36,26 @@ const settingsForm = $<HTMLFormElement>("settings");
 let settings = loadSettings();
 const memory = new Memory(localStorage);
 let watching = false;
-let keySaved = false;
+/** Which providers have a key saved (never the keys themselves). */
+const keysSaved: Record<ProviderId, boolean> = { anthropic: false, openai: false };
+const keyFor = (model: string) => keysSaved[providerOf(model)];
+let sharedFolders: string[] = [];
 let inflight: AbortController | null = null;
 let choreo: Choreographer | null = null;
 let gen = 0;
+/** When the person finished asking (end of speech, or Enter), for the speed timer. */
+let askedAt: number | null = null;
 let hideTimer = 0;
 let listening = false;
 
 const speaker = new Speaker();
 speaker.voice = settings.voice;
 speaker.speed = settings.rate;
+/** The instant first words, in the personality's voice (with the name it uses, if any). */
+function fillerPhrases(): string[] {
+  const name = /name is (\p{Lu}[\p{L}'-]{1,20})/u.exec(settings.persona)?.[1];
+  return [name ? `Okay, ${name}.` : "Okay.", "Ooh, good one.", "Alright, let's see.", name ? `Good question, ${name}.` : "Good question.", "Okay, let me show you."];
+}
 const mic = new Mic();
 mic.wakeEnabled = settings.wake;
 let micLevel = 0;
@@ -89,6 +101,13 @@ meterLoop();
 const router = new BoxRouter();
 let boxChain: Promise<string> = Promise.resolve("board");
 let latestAudit = "";
+/** What's drawn in each window, in a few words, so follow-ups keep the context. */
+const boardContent: Record<Box, string[]> = { 1: [], 2: [], 3: [] };
+function noteDrawn(box: Box, cmds: DrawCmd[]): void {
+  for (const c of cmds) if (c.k !== "screen") boardContent[box].push(describeDraw(c));
+  boardContent[box] = boardContent[box].slice(-12);
+}
+const windowSlots = () => router.slots().map((s) => ({ ...s, content: boardContent[s.box].join("; ").slice(0, 600) }));
 
 function toBox(event: string, payload?: unknown): void {
   if (!inApp()) return;
@@ -101,7 +120,10 @@ function applyBox(a: BoxAction): void {
   if (!inApp()) return;
   boxChain = boxChain.then(async (prev) => {
     const label = await openBoard(a.box).catch(() => prev);
-    if (a.reset !== undefined) await emitTo(label, "board:reset", { title: a.reset }).catch(() => {});
+    if (a.reset !== undefined) {
+      boardContent[a.box] = [];
+      await emitTo(label, "board:reset", { title: a.reset }).catch(() => {});
+    }
     if (latestAudit) await emitTo(label,"board:diagnostics",latestAudit).catch(()=>{});
     return label;
   });
@@ -111,7 +133,31 @@ if (inApp()) {
   void onEvent<string>("ars:board-closed", (e) => {
     const n = e.payload === "board-2" ? 2 : e.payload === "board-3" ? 3 : 1;
     router.closed(n as Box);
+    if (n === 1) boardContent[1] = boardContent[2] = boardContent[3] = [];
+    else boardContent[n as Box] = [];
     boxChain = boxChain.then((label) => (n === 1 || label === e.payload ? "board" : label));
+  });
+}
+
+/** Window 2 opens beside window 1 right away for the 3D model; window 1 keeps its place. */
+function openModelWindow(title: string): void {
+  if (!inApp()) return;
+  router.side(title);
+  boardContent[2] = [];
+  boxChain = boxChain.then(async (prev) => {
+    const label = await openBoard(2).catch(() => "board-2");
+    await emitTo(label, "board:reset", { title }).catch(() => {});
+    if (latestAudit) await emitTo(label, "board:diagnostics", latestAudit).catch(() => {});
+    return prev;
+  });
+}
+/** A 3D model drawing: straight to window 2, as soon as it arrives (not timed to speech). */
+function drawInModelWindow(cmd: DrawCmd): void {
+  if (!inApp()) return;
+  noteDrawn(2, [cmd]);
+  boxChain = boxChain.then(async (prev) => {
+    await emitTo("board-2", "board:play", { cmds: [cmd], ms: 1800 }).catch(() => {});
+    return prev;
   });
 }
 
@@ -155,26 +201,80 @@ function cancel(): void {
   void clearScreenMarks().catch(() => {});
 }
 
+/** Did the person ask to open a site themselves? Then OPEN goes straight to their browser. */
+const wantsSite = (q: string) =>
+  /\b(open|go to|take me to|pull up|bring up|launch|search (for|on)|look up|find me|show me (the|a) (site|website|page|video|link)|ouvre|va sur)\b/i.test(q);
+let pendingLink: string | null = null;
+const linkBtn = $<HTMLButtonElement>("open-link");
+function offerLink(url: string): void {
+  pendingLink = url;
+  linkBtn.textContent = `Open ${new URL(url).hostname.replace(/^www\./, "")} ↗`;
+  linkBtn.hidden = false;
+}
+linkBtn.addEventListener("click", () => {
+  if (pendingLink) void openUrl(pendingLink).catch((e) => show((e as Error).message, "", true));
+  linkBtn.hidden = true;
+  pendingLink = null;
+});
+
+const FOLDER_RESULTS_MAX = 60_000;
+type FolderAsk = { k: "list" | "read"; path: string };
+async function runFolderAsks(asks: FolderAsk[]): Promise<string> {
+  const parts: string[] = [];
+  let used = 0;
+  for (const f of asks.slice(0, 8)) {
+    let body: string;
+    try {
+      body = f.k === "list" ? await folderList(f.path) : await folderRead(f.path);
+    } catch (e) {
+      body = `(${(e as Error).message})`;
+    }
+    body = body.slice(0, Math.max(0, FOLDER_RESULTS_MAX - used));
+    used += body.length;
+    parts.push(`${f.k.toUpperCase()} ${f.path}\n${body}`);
+  }
+  return `[Results from the shared folders]\n${parts.join("\n\n")}\n\nContinue the answer from where you left off. Start with KEEP and don't repeat what you already said.`;
+}
+
+const sec = (ms: number | null) => (ms === null ? "—" : `${(ms / 1000).toFixed(1)}s`);
+
 async function ask(question: string, deep = false): Promise<void> {
   question = question.trim();
   if (!question) return;
-  if (!keySaved) return openSettings("Add your OpenAI API key to start.");
+  const model = deep ? settings.deepModel : settings.fastModel;
+  if (!keyFor(model)) return openSettings(`Add your ${PROVIDER_NAME[providerOf(model)]} API key to start.`);
   cancel();
   latestAudit = "";
+  linkBtn.hidden = true;
   const my = gen;
-  const requestedAt = performance.now();
+  // The speed timer starts when the person finished asking.
+  const requestedAt = askedAt ?? performance.now();
+  askedAt = null;
+  const since = () => Math.round(performance.now() - requestedAt);
+  const timer = { clip: null as number | null, voice: null as number | null, window1: null as number | null, model: null as number | null };
+  // Instant first words in ARS's own voice while the answer is on its way.
+  if (!deep && speaker.filler()) timer.clip = since();
   let firstPlaybackMs: number | null = null;
   let firstSpokenLine = false;
   let receivedVisual = false;
   let firstPlaybackKind: "audio" | "captions" | undefined;
-  let diagnosticResult: { answer: Answer; model: string; effort: string } | null = null;
+  let diagnosticResult: { answers: Answer[]; model: string; effort: string } | null = null;
+  function timeline(): string {
+    const a = diagnosticResult?.answers[0];
+    const done = diagnosticResult ? sec(since()) : "—";
+    return [
+      `SPEED (from the end of your question)`,
+      `Instant clip: ${timer.clip === null ? "not ready yet" : sec(timer.clip)}  |  API first text: ${sec(a?.firstTokenMs ?? null)}  |  First SAY: ${sec(a?.firstSayMs ?? null)}`,
+      `Voice starts: ${sec(timer.voice)}  |  Window 1 drawing: ${sec(timer.window1)}  |  3D model (window 2): ${sec(timer.model)}  |  Answer complete: ${done}`,
+    ].join("\n");
+  }
   function publishDiagnostics(): void {
     if (my !== gen || !diagnosticResult) return;
-    const {answer,model,effort} = diagnosticResult;
-    const audit = answerDiagnostics(answer,model,effort,firstPlaybackMs,firstPlaybackKind);
-    latestAudit=audit;
-    if(inApp()) boxChain=boxChain.then(async current=>{
-      if(my===gen) await Promise.all(["board","board-2","board-3"].map(label=>emitTo(label,"board:diagnostics",audit).catch(()=>{})));
+    const { answers, model, effort } = diagnosticResult;
+    const audit = timeline() + "\n\n" + answerDiagnostics(answers[0], model, effort, firstPlaybackMs, firstPlaybackKind);
+    latestAudit = audit;
+    if (inApp()) boxChain = boxChain.then(async (current) => {
+      if (my === gen) await Promise.all(["board", "board-2", "board-3"].map((label) => emitTo(label, "board:diagnostics", audit).catch(() => {})));
       return current;
     });
   }
@@ -186,49 +286,54 @@ async function ask(question: string, deep = false): Promise<void> {
   setDeeper(false, deep);
   setOrb("thinking");
   show(deep ? "Thinking it through…" : `“${question}”`, deep ? settings.deepModel : useScreen ? "using screen context…" : "thinking…");
-  // Show honest progress while waiting for actual speech; no fake spoken answer.
   const progressTimer = window.setInterval(() => {
     if (my !== gen || !inflight || firstPlaybackMs !== null) return;
-    const seconds = ((performance.now() - requestedAt) / 1000).toFixed(1);
-    statusEl.textContent = firstSpokenLine ? `Preparing natural voice · ${seconds}s` : `${deep ? "Reasoning deeper" : "Preparing answer"} · ${seconds}s`;
+    const seconds = (since() / 1000).toFixed(1);
+    statusEl.textContent = firstSpokenLine ? `Preparing natural voice · ${seconds}s` : `${deep ? "Thinking deeper" : "Preparing answer"} · ${seconds}s`;
   }, 500);
-  const boards = router.onScreen();
+  const boardSlots = windowSlots();
+  const hadBoards = boardSlots.length > 0;
   let pendingTitle: string | null = null;
   let boardOpened = false;
   // A conversation-only answer should not clear previous drawings or create empty windows.
   function ensureBoard(): void {
     if (boardOpened) return;
     if (pendingTitle !== null || !router.onScreen().length) {
-      void hideExtraBoards().catch(() => {});
+      // In the same ordered chain, so it can't hide window 2 after the new model opens it.
+      boxChain = boxChain.then(async (l) => { await hideExtraBoards().catch(() => {}); return l; });
+      boardContent[1] = boardContent[2] = boardContent[3] = [];
       applyBox(router.start(pendingTitle ?? "Explanation"));
     } else applyBox(router.keep());
     boardOpened = true;
   }
   toBox("board:status", { text: deep ? "thinking deeper…" : "thinking…", kind: "thinking" });
-  if(inApp()) for(const label of ["board","board-2","board-3"]) void emitTo(label,"board:diagnostics","").catch(()=>{});
+  if (inApp()) for (const label of ["board", "board-2", "board-3"]) void emitTo(label, "board:diagnostics", "").catch(() => {});
 
   const c = new Choreographer(
     speaker,
     (cmds, ms) => {
       if (my !== gen) return;
       const marks = cmds.filter((d): d is ScreenMark => d.k === "screen");
-      if (marks.length && useScreen && watching) void showScreenMarks(marks.slice(0,6)).catch(() => {});
-      const drawings = cmds.filter(d => d.k !== "screen");
+      if (marks.length && useScreen && watching) void showScreenMarks(marks.slice(0, 6)).catch(() => {});
+      const drawings = cmds.filter((d) => d.k !== "screen");
       if (!drawings.length) return;
       ensureBoard();
-      toBox("board:play", { cmds:drawings, ms });
+      noteDrawn(router.current, drawings);
+      if (timer.window1 === null) timer.window1 = since();
+      toBox("board:play", { cmds: drawings, ms });
     },
     () => performance.now(),
     (sc) => { ensureBoard(); scene(sc); },
     (text) => {
       if (my !== gen) return;
       if (firstPlaybackMs === null) {
-        firstPlaybackMs = Math.round(performance.now() - requestedAt);
+        firstPlaybackMs = since();
+        timer.voice = firstPlaybackMs;
         firstPlaybackKind = speaker.captionsOnly ? "captions" : "audio";
         publishDiagnostics();
       }
       setOrb("speaking");
-      show(text, speaker.captionsOnly ? "natural voice temporarily unavailable · captions" : deep ? "going deeper" : receivedVisual ? "explaining" : "answering · visual if needed");
+      show(text, speaker.captionsOnly ? "natural voice temporarily unavailable · captions" : deep ? "going deeper" : receivedVisual ? "explaining" : "answering");
     },
     () => {
       if (my !== gen) return;
@@ -241,46 +346,76 @@ async function ask(question: string, deep = false): Promise<void> {
   choreo = c;
 
   let first = true;
+  let inModel = false;
+  const answers: Answer[] = [];
+  const continuation: Turn[] = [];
+  const request0 = buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boardSlots, folders: sharedFolders });
   try {
-    const request = buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boards, boardSlots: router.slots() });
-    const res = await runAnswer({
-      body: request,
-      frames: useScreen,
-      stream: askStream,
-      signal: ctl.signal,
-      onCmd: (cmd) => {
-        if (my !== gen) return;
-        if (first) {
-          first = false;
-          toBox("board:status", { text: "explaining", kind: "live" });
-        }
-        if (cmd.k === "keep") return;
-        if (cmd.k === "title") {
-          if (!deep || !boards.length) pendingTitle = cmd.t;
-        }
-        else if (cmd.k === "say") {
-          if (!firstSpokenLine) {
-            firstSpokenLine = true;
-            // Present the real answer immediately; natural audio is being synthesized.
-            show(cmd.t, "Preparing natural voice…");
+    // One round normally. If the answer asks to LIST/READ shared folders, ARS reads them
+    // and asks again with the results (at most 3 rounds).
+    for (let round = 0; round < 3; round++) {
+      const request = round === 0 ? request0 : buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boardSlots, folders: sharedFolders, continuation });
+      const folderAsks: FolderAsk[] = [];
+      const res = await runAnswer({
+        body: request,
+        frames: useScreen && round === 0,
+        stream: askStream,
+        signal: ctl.signal,
+        onCmd: (cmd) => {
+          if (my !== gen) return;
+          if (first) {
+            first = false;
+            toBox("board:status", { text: "explaining", kind: "live" });
           }
-          c.say(cmd.t);
-        }
-        else if (cmd.k === "note") memory.addNote(cmd.t);
-        else if (isScene(cmd)) c.scene(cmd);
-        else {
-          if (cmd.k !== "screen") receivedVisual = true;
-          c.draw(cmd);
-        }
-      },
-    });
-    if (my !== gen) return;
+          // MODEL opens window 2; the drawings right after it go there at once.
+          if (inModel && !isScene(cmd) && !isAction(cmd) && !["title", "keep", "say", "note"].includes(cmd.k)) {
+            if (cmd.k !== "screen") {
+              receivedVisual = true;
+              if (timer.model === null) timer.model = since();
+              drawInModelWindow(cmd as DrawCmd);
+            }
+            return;
+          }
+          inModel = false;
+          if (cmd.k === "keep") return;
+          if (cmd.k === "title") {
+            if (!deep || !hadBoards) pendingTitle = cmd.t;
+          } else if (cmd.k === "model") {
+            ensureBoard();
+            openModelWindow(cmd.t);
+            inModel = true;
+          } else if (cmd.k === "open") {
+            if (wantsSite(question)) void openUrl(cmd.url).catch((e) => show((e as Error).message, "", true));
+            else offerLink(cmd.url);
+          } else if (cmd.k === "list" || cmd.k === "read") {
+            if (sharedFolders.length) folderAsks.push({ k: cmd.k, path: cmd.path });
+          } else if (cmd.k === "say") {
+            if (!firstSpokenLine) {
+              firstSpokenLine = true;
+              show(cmd.t, "Preparing natural voice…");
+            }
+            c.say(cmd.t);
+          } else if (cmd.k === "note") memory.addNote(cmd.t);
+          else if (isScene(cmd)) c.scene(cmd);
+          else {
+            if (cmd.k !== "screen") receivedVisual = true;
+            c.draw(cmd as DrawCmd);
+          }
+        },
+      });
+      if (my !== gen) return;
+      answers.push(res);
+      if (!folderAsks.length) break;
+      statusEl.textContent = "Reading your shared folders…";
+      continuation.push({ role: "assistant", text: res.raw }, { role: "user", text: await runFolderAsks(folderAsks) });
+      if (my !== gen) return;
+    }
     responseComplete = true;
     c.finish();
-    memory.addExchange(question, res.raw);
-    const t = res.visual.firstDrawMs !== null ? `${(res.visual.firstDrawMs / 1000).toFixed(1)}s to DRAW` : "No DRAW received";
+    memory.addExchange(question, answers.map((a) => a.raw).join(""));
+    const t = timer.model !== null ? `3D model in ${sec(timer.model)}` : answers[0].visual.firstDrawMs !== null ? `${sec(answers[0].visual.firstDrawMs)} to DRAW` : "No DRAW received";
     toBox("board:status", { text: t, kind: "done" });
-    diagnosticResult = {answer:res,model:request.model,effort:request.reasoning.effort};
+    diagnosticResult = { answers, model: request0.model, effort: deep ? "deep" : "fast, no thinking" };
     publishDiagnostics();
     setDeeper(true);
     if (!speaker.speaking) {
@@ -323,6 +458,7 @@ async function talk(): Promise<void> {
   try {
     const text = await mic.listenQuestion();
     listening = false;
+    askedAt = performance.now();
     if (!text) {
       setOrb("idle");
       show("I didn't catch that.", "click the orb or say “Hey ARS” to try again");
@@ -341,7 +477,7 @@ async function talk(): Promise<void> {
 mic.onWake = (rest) => {
   if (listening) return;
   void ensureWatching();
-  if (rest.split(/\s+/).filter(Boolean).length >= 3) void ask(rest); // "Hey ARS, what is…" in one go
+  if (rest.split(/\s+/).filter(Boolean).length >= 3) { askedAt = performance.now(); void ask(rest); } // "Hey ARS, what is…" in one go
   else void talk();
 };
 
@@ -377,6 +513,7 @@ askForm.addEventListener("submit", (e) => {
   speaker.unlock();
   const q = askInput.value;
   askInput.value = "";
+  askedAt = performance.now();
   void ask(q);
 });
 eyeBtn.addEventListener("click", async () => {
@@ -425,22 +562,65 @@ if (inApp()) {
 }
 
 // --- settings ---------------------------------------------------------------------------------
-const keyInput = $<HTMLInputElement>("api-key");
-const keyStatus = $("key-status");
-const removeKeyBtn = $<HTMLButtonElement>("remove-key");
+// One key per provider. Keys go into Credential Manager and are never shown or read back.
+const keyUi: Record<ProviderId, { input: HTMLInputElement; status: HTMLElement; remove: HTMLButtonElement; hint: string }> = {
+  anthropic: { input: $<HTMLInputElement>("api-key"), status: $("key-status"), remove: $<HTMLButtonElement>("remove-key"), hint: "sk-ant-…" },
+  openai: { input: $<HTMLInputElement>("openai-key"), status: $("openai-key-status"), remove: $<HTMLButtonElement>("remove-openai-key"), hint: "sk-…" },
+};
+const keyStatus = keyUi.anthropic.status;
 const voiceSel = $<HTMLSelectElement>("voice");
 for (const v of VOICES) voiceSel.append(new Option(v.name, v.id));
 
 function renderKeyState(): void {
-  keyStatus.textContent = keySaved
-    ? "An OpenAI key is saved in Windows Credential Manager. Type a new one to replace it."
-    : "No key saved yet.";
-  keyInput.placeholder = keySaved ? "saved - type to replace" : "sk-…";
-  removeKeyBtn.hidden = !keySaved;
+  for (const p of ["anthropic", "openai"] as ProviderId[]) {
+    const u = keyUi[p];
+    u.status.textContent = keysSaved[p]
+      ? `A ${PROVIDER_NAME[p]} key is saved in your system key store. Type a new one to replace it.`
+      : p === "anthropic" ? "No Claude key saved yet." : "Only needed for GPT models.";
+    u.input.placeholder = keysSaved[p] ? "saved - type to replace" : u.hint;
+    u.remove.hidden = !keysSaved[p];
+  }
 }
 
+function renderFolders(): void {
+  const ul = $("folders");
+  ul.replaceChildren();
+  if (!sharedFolders.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "None. ARS can't see any of your files.";
+    ul.append(li);
+  }
+  for (const f of sharedFolders) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = f;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.textContent = "Remove";
+    rm.addEventListener("click", async () => {
+      try {
+        sharedFolders = await folderRemove(f);
+        renderFolders();
+      } catch (e) {
+        keyStatus.textContent = (e as Error).message;
+      }
+    });
+    li.append(name, rm);
+    ul.append(li);
+  }
+}
+$("add-folder").addEventListener("click", async () => {
+  try {
+    sharedFolders = await folderAdd(); // the Windows folder picker: only what you click is shared
+    renderFolders();
+  } catch (e) {
+    keyStatus.textContent = (e as Error).message;
+  }
+});
+
 function openSettings(message?: string): void {
-  keyInput.value = ""; // the key is never shown or read back
+  for (const u of Object.values(keyUi)) u.input.value = "";
   $<HTMLInputElement>("fast-model").value = settings.fastModel;
   $<HTMLInputElement>("deep-model").value = settings.deepModel;
   $<HTMLSelectElement>("mode").value = settings.mode;
@@ -450,13 +630,14 @@ function openSettings(message?: string): void {
   voiceSel.value = settings.voice;
   renderKeyState();
   renderNotes();
+  renderFolders();
   if (message) keyStatus.textContent = message;
   bubble.hidden = true;
   askForm.hidden = true;
   settingsForm.hidden = false;
 }
 function closeSettings(): void {
-  keyInput.value = "";
+  for (const u of Object.values(keyUi)) u.input.value = "";
   settingsForm.hidden = true;
 }
 
@@ -480,30 +661,33 @@ $("test-voice").addEventListener("click", () => {
   speaker.speed = Number($<HTMLInputElement>("rate").value) || 1;
   speaker.say("Good afternoon. Ask me anything, and I'll draw it for you.", () => setOrb("speaking"), () => setOrb("idle"));
 });
-removeKeyBtn.addEventListener("click", async () => {
-  try {
-    await clearApiKey();
-    keySaved = false;
-    renderKeyState();
-  } catch (e) {
-    keyStatus.textContent = (e as Error).message;
-  }
-});
+for (const p of ["anthropic", "openai"] as ProviderId[]) {
+  keyUi[p].remove.addEventListener("click", async () => {
+    try {
+      await clearApiKey(p);
+      keysSaved[p] = false;
+      renderKeyState();
+    } catch (e) {
+      keyUi[p].status.textContent = (e as Error).message;
+    }
+  });
+}
 settingsForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const newKey = keyInput.value.trim();
-  if (newKey) {
+  for (const p of ["anthropic", "openai"] as ProviderId[]) {
+    const newKey = keyUi[p].input.value.trim();
+    if (!newKey) continue;
     try {
-      await setApiKey(newKey);
-      keySaved = true;
+      await setApiKey(p, newKey);
+      keysSaved[p] = true;
     } catch (err) {
-      keyStatus.textContent = (err as Error).message;
+      keyUi[p].status.textContent = (err as Error).message;
       return;
     }
   }
-  for (const id of ["fast-model","deep-model"]) {
+  for (const id of ["fast-model", "deep-model"]) {
     const v = $<HTMLInputElement>(id).value.trim();
-    if (v && !/^gpt-[a-z0-9.-]+$/i.test(v)) { keyStatus.textContent = "Enter an OpenAI GPT model ID, such as gpt-6.2-sol."; return; }
+    if (v && !MODEL_ID.test(v)) { keyStatus.textContent = "Enter a Claude (claude-…) or OpenAI (gpt-…) model ID."; return; }
   }
   settings = {
     fastModel: $<HTMLInputElement>("fast-model").value.trim() || settings.fastModel,
@@ -514,9 +698,14 @@ settingsForm.addEventListener("submit", async (e) => {
     wake: $<HTMLInputElement>("wake").checked,
     persona: $<HTMLTextAreaElement>("persona").value.trim() || DEFAULT_PERSONA,
   };
+  if (!keyFor(settings.fastModel)) {
+    keyStatus.textContent = `${settings.fastModel} needs a ${PROVIDER_NAME[providerOf(settings.fastModel)]} API key.`;
+    return;
+  }
   saveSettings(settings);
   speaker.voice = settings.voice;
   speaker.speed = settings.rate;
+  void speaker.prepareFillers(fillerPhrases());
   mic.wakeEnabled = settings.wake;
   if (settings.wake) void startMic();
   closeSettings();
@@ -623,14 +812,14 @@ let earsReady = false;
 let voicePct = 0;
 let earsPct = 0;
 function loadingNote(): void {
-  if (orb.mode !== "loading" || !keySaved || !settingsForm.hidden) return;
+  if (orb.mode !== "loading" || !keyFor(settings.fastModel) || !settingsForm.hidden) return;
   const parts = [voiceReady ? "voice ready" : `voice ${voicePct}%`, earsReady ? "ears ready" : `ears ${earsPct}%`];
   show("Warming up…", parts.join(" · ") + " · you can type meanwhile (right-click)");
 }
 function readyCheck(): void {
   if (voiceReady && earsReady && orb.mode === "loading") {
     setOrb("idle");
-    if (keySaved) {
+    if (keyFor(settings.fastModel)) {
       show(settings.wake ? "Ready. Click me, or say “Hey ARS”." : "Ready. Click me to talk.");
       hideSoon(4000);
     }
@@ -643,6 +832,7 @@ speaker.onState = (s, detail) => {
     return;
   }
   voiceReady = true;
+  if (s === "ready") void speaker.prepareFillers(fillerPhrases());
   if (s === "fallback") show(`The natural voice couldn't load (${detail}). Captions and drawings will continue.`, "", true);
   readyCheck();
 };
@@ -668,12 +858,20 @@ void (async () => {
   } catch {
     /* unavailable app storage */
   }
-  try {
-    keySaved = await hasApiKey();
-  } catch {
-    keySaved = false;
+  for (const p of ["anthropic", "openai"] as ProviderId[]) {
+    try {
+      keysSaved[p] = await hasApiKey(p);
+    } catch {
+      keysSaved[p] = false;
+    }
   }
-  if (!keySaved) openSettings("Welcome to ARS. Add your OpenAI API key to begin.");
+  try {
+    sharedFolders = await foldersList();
+  } catch {
+    sharedFolders = [];
+  }
+  const need = PROVIDER_NAME[providerOf(settings.fastModel)];
+  if (!keyFor(settings.fastModel)) openSettings(`Welcome to ARS. Add your ${need} API key to begin.`);
   else loadingNote();
   if (settings.wake) void startMic();
 })();

@@ -1,4 +1,4 @@
-import { isScene, LineSplitter, parseLine, type Cmd, type DrawCmd } from "./protocol";
+import { isAction, isScene, LineSplitter, parseLine, type Cmd, type DrawCmd } from "./protocol";
 
 export type StreamEvent = { t: "text"; s: string } | { t: "thinking" } | { t: "done" };
 export type StreamFn = (
@@ -30,14 +30,17 @@ export type VisualAudit = {
 };
 const RICH = new Set<DrawCmd["k"]>(["scene3d","sim","svg","graph","plot","bars","math"]);
 function isDraw(c: Cmd): c is DrawCmd {
-  return !isScene(c) && !["title","keep","say","note"].includes(c.k);
+  return !isScene(c) && !isAction(c) && !["title","keep","say","note"].includes(c.k);
 }
 
 export interface Answer {
   raw: string;
   spoken: string[];
+  /** First text from the API (any), first complete command, first SAY, first 3D model drawing. */
+  firstTokenMs: number | null;
   firstMs: number | null;
   firstSayMs: number | null;
+  modelMs: number | null;
   visual: VisualAudit;
 }
 
@@ -46,8 +49,9 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
   const now = a.now ?? (() => performance.now());
   const t0 = now();
   const split = new LineSplitter();
-  const res: Answer = { raw: "", spoken: [], firstMs: null, firstSayMs: null, visual: { firstDrawMs:null, firstRichMs:null, totalMs:0, kinds:{}, rejectedDraws:0, rejectedLines:0, sceneParts:0, droppedSceneParts:0 } };
+  const res: Answer = { raw: "", spoken: [], firstTokenMs: null, firstMs: null, firstSayMs: null, modelMs: null, visual: { firstDrawMs:null, firstRichMs:null, totalMs:0, kinds:{}, rejectedDraws:0, rejectedLines:0, sceneParts:0, droppedSceneParts:0 } };
   let got = 0;
+  let inModel = false;
   const handle = (lines: string[]) => {
     for (const line of lines) {
       const cmd = parseLine(line);
@@ -59,6 +63,9 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
       if (res.firstMs === null) res.firstMs = Math.round(now() - t0);
       got++;
       res.raw += line + "\n";
+      if (cmd.k === "model") inModel = true;
+      else if (!isDraw(cmd)) inModel = false;
+      if (inModel && isDraw(cmd) && res.modelMs === null) res.modelMs = Math.round(now() - t0);
       if (cmd.k === "say") {
         if (res.firstSayMs === null) res.firstSayMs = Math.round(now() - t0);
         res.spoken.push(cmd.t);
@@ -83,7 +90,10 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
     a.body,
     a.frames,
     (e) => {
-      if (e.t === "text") handle(split.push(e.s));
+      if (e.t === "text") {
+        if (res.firstTokenMs === null) res.firstTokenMs = Math.round(now() - t0);
+        handle(split.push(e.s));
+      }
       else if (e.t === "thinking") a.onThinking?.();
     },
     a.signal,

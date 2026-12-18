@@ -19,9 +19,18 @@ base64 = "0.22"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "download-binaries", "tls-native", "api-31"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
 
-# Windows Credential Manager (the only supported platform for ARS v0).
+# Windows: Credential Manager for keys, the native folder picker.
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
+# The native "choose a folder" window, for sharing a folder with ARS (read-only).
+rfd = { version = "0.15", default-features = false }
+
+# Linux: the desktop keyring (Secret Service) for keys, the XDG portal folder picker, and
+# WebKitGTK access to allow the microphone (WebKitGTK denies it unless the app says yes).
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+webkit2gtk = { version = "3", features = ["v2_8"] }
 
 [lib]
 name = "ars_lib"

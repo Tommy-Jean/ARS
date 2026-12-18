@@ -5,13 +5,19 @@ this file covers the rules, the decisions already made, and what to do next.
 
 ## The owner
 
-Tommy builds ARS and tests it on his own Windows PC by installing the build from GitHub Actions
+Tommy builds ARS and tests it on his own Windows PC, and now also an Ubuntu laptop, by installing the build from GitHub Actions
 (he does not build locally). He wants plain-language explanations and working results, and
 judges ARS by using it: speed, how natural the voice is, and how good the drawings are.
 
 ## Build target — owner's standing instruction
 
-**Windows desktop only by default.** Tommy explicitly does not want a web version, standalone HTML playground, browser preview, or separate web build unless he asks for it. Do not build, publish, or upload those on routine changes. Keep the existing playground source for an explicit future request. The embedded webview frontend is required by the Tauri Windows installer; compiling that frontend as part of packaging Windows is not a separate web version. Keep fast unit tests, security checks and the real Windows application self-test.
+**Windows and Linux desktop** (Tommy, 2026-12-18: "Windows only" was a first view; he wants a Linux version too).
+One codebase, one repo: the few system-specific bits sit side by side behind `#[cfg(windows)]` / `#[cfg(target_os = "linux")]`.
+CI builds both (`ARS-windows-installer`, `ARS-linux` with a .deb and an AppImage, built on Ubuntu 24.04 because the
+bundled ONNX Runtime needs glibc 2.38+). On Linux: keys go in the desktop keyring (Secret Service; in memory only if no
+keyring runs), folders are picked with the XDG portal picker, the microphone is allowed in WebKitGTK for the orb window
+only, and pages open with xdg-open. On Wayland the global hotkey and screen capture are limited; clicking the orb and
+"Hey ARS" work. Still: Tommy explicitly does not want a web version, standalone HTML playground, browser preview, or separate web build unless he asks for it. Do not build, publish, or upload those on routine changes. Keep the existing playground source for an explicit future request. The embedded webview frontend is required by the Tauri Windows installer; compiling that frontend as part of packaging Windows is not a separate web version. Keep fast unit tests, security checks and the real Windows application self-test.
 
 ## What ARS is
 
@@ -21,7 +27,17 @@ answers out loud with a local voice and draws the explanation live on "explanati
 (separate always-on-top windows), each drawing timed to the sentence it belongs to.
 
 What Tommy has asked for so far (all built):
-- First useful words as quickly as possible. Tommy reported 15 s of silence with Claude and authorized switching to GPT-6.2 Sol. Interactive turns use low reasoning; "✦ Go deeper" uses medium. Actual speed still needs testing.
+- **Speed is the #1 priority** (decided 2026-12-18): first sound right away, voice in ~1-2 s, 3D model in under ~8 s.
+  Brain: Claude Haiku 5.5, thinking OFF, low effort (Tommy chose Haiku as the "logical brain"). "✦ Go deeper" re-asks
+  Sonnet 5.5. GPT models still work with an OpenAI key (Codex's GPT-6.2 Sol switch on 2026-12-17 was reverted, because
+  Haiku with thinking off was already the fastest setup and the 15 s silence came from the huge prompt, not the model).
+- **Two windows** (Tommy's design): Haiku first speaks and draws a SIMPLE diagram in window 1, then (MODEL line) builds
+  a detailed 3D model in window 2, built from the parts library. Haiku writes much faster than ARS speaks, so the 3D
+  arrives while the voice is still explaining window 1. Window 3 = ZOOM close-up.
+- **Keep context** of what was drawn in each window (describe.ts: DREW lines in memory, window contents in each question).
+- **Instant first words**: short clips in ARS's own voice, pre-made at startup, played when a question ends.
+- **Speed timer** in every answer's diagnostics (clip, API first text, first SAY, voice start, window 1, 3D, complete).
+- **Open web pages in the default browser** (OPEN line) and **read-only access to folders Tommy shares in Settings** (LIST/READ).
 - Natural local voice (Kokoro: George default, Fable, Emma, Heart), "Hey ARS" wake word, local speech recognition.
 - Screen watching starts when you talk to it. ARS must stay capturable by OBS/Discord/NVIDIA
   (do NOT set contentProtected); it blanks its own windows out of the frames it sends.
@@ -35,25 +51,32 @@ What Tommy has asked for so far (all built):
 
 ## Hard rules (security; Tommy asked for these, keep them)
 
-1. **The OpenAI API key.** Tommy types it into ARS Settings only. It is stored in Windows
-   Credential Manager (service `ARS`, user `openai-api-key`, `src-tauri/src/secret.rs`) and read
-   only by Rust. It is never returned to the webview, logged, printed or committed. Never ask
+1. **API keys.** Tommy types them into ARS Settings only. They are stored in Windows
+   Credential Manager (service `ARS`, users `anthropic-api-key` and `openai-api-key`, `src-tauri/src/secret.rs`) and read
+   only by Rust (on Linux: the desktop keyring, same service and user names). It is never returned to the webview, logged, printed or committed. Never ask
    Tommy for the key and never put it in a chat, file or CI secret.
-2. **No file / drive / shell access.** No Tauri fs, shell, dialog, opener, process or http plugins;
+2. **No file writes, no shell; reads only in shared folders.** Tommy asked (2026-12-18) for two exceptions, both
+   enforced by the guard: `folders.rs` may READ inside folders he picked with the system folder picker (list kept in
+   the key store, user `allowed-folders`; never writes; refuses secret-looking files), and `browser.rs` may start
+   the DEFAULT browser (explorer.exe on Windows, xdg-open on Linux) with one checked http(s) URL. Tommy: "not
+   necessarily Firefox, any default browser". Nothing else. No Tauri fs, shell, dialog, opener, process or http plugins;
    no filesystem code in Rust; only `std::process::exit` from std::process. Capabilities
    (`src-tauri/capabilities/default.json`) allow only `core:default`,
    `core:window:allow-start-dragging`, `core:window:allow-hide`. `npm run check:no-fs` enforces
    all of this in CI. If a change needs more, ask Tommy first and update the guard deliberately.
-3. **Network.** The webview CSP allows no network hosts. Only Rust (`ask.rs`) goes online, to one
-   hard-coded URL (`https://api.openai.com/v1/responses`). Models ship inside the app. Old Claude credentials are not transmitted, overwritten, or automatically imported; saved Claude model IDs migrate to Sol. No API tools, premium tier, or provider-side response storage.
+3. **Network.** The webview CSP allows no network hosts. Only Rust (`ask.rs`) goes online, to two
+   hard-coded URLs (`https://api.anthropic.com/v1/messages`, `https://api.openai.com/v1/responses`), picked by the model
+   ID (claude-… / gpt-…). Each provider only ever gets its own key. Rust builds the whole request from a small neutral
+   body, so no tools, storage or other fields can be added from the webview. Models ship inside the app.
 4. Screen frames stay in memory (ring buffer of 12, 1 fps); never written to disk.
 5. Don't open or edit the app-data folder on Tommy's PC (`%LOCALAPPDATA%\dev.ars.app`).
 6. Git: work on a branch, don't push to `main` or merge without asking Tommy.
 
 ## Branches (important)
 
-As of 2026-12-17, **current visual and assistant work is on branch `codex/visual-playground` (PR #3), based on `claude/credential-manager` (PR #2), not on `main`.**
-`main` is the old v0. Continue on PR #3 unless Tommy asks to merge or use another branch.
+As of 2026-12-18, **current work is on branch `claude/speed-two-windows`**, based on `codex/visual-playground` (PR #3),
+which is based on `claude/credential-manager` (PR #2). `main` is the old v0. Continue on the newest branch unless Tommy
+asks to merge or use another branch.
 
 ## How it fits together
 
@@ -73,8 +96,12 @@ Rust (src-tauri/src): lib.rs commands, windows, tray, hotkey, quit; ask.rs + sse
 ```
 
 The model answers in a line protocol, one command per line (full spec and examples in `src/prompt.ts`):
-`TITLE`/`KEEP` (first line), `SAY <sentence>`, `DRAW <json>`, `PAGE`, `ZOOM`, `BACK`, `NOTE`.
+`TITLE`/`KEEP` (first line), `SAY <sentence>`, `DRAW <json>`, `MODEL <title>` (window 2, drawn at once), `FOCUS`,
+`PAGE`, `ZOOM`, `BACK`, `NOTE`, `OPEN <url>`, `LIST <path>` / `READ <path>` (shared folders; main.ts runs them and
+asks again with the results, at most 3 rounds).
 DRAW kinds: graph, icon, math, plot, bars, sim, scene3d, svg, box, line, arrow, rect, circle, curve, path, text, clear.
+scene3d objects include `{"type":"part","name":…}` from the parts library (`src/parts3d.ts`, names in `PART_NAMES`).
+Adding a part = a builder in parts3d.ts + its name in protocol.ts + one line in the prompt + the test builds it.
 Every DRAW is validated and clamped in `protocol.ts` before it reaches the board. Generic 3D animation uses bounded JSON geometry, groups, radial repeats, motion tracks and particle paths (`motion3d.ts`, `scene3d.ts`). No executable model output, network assets, or new capabilities. PAGE/ZOOM/FOCUS/BACK precede the SAY they affect. FOCUS revisits an actual existing board without erasing it. DRAW is optional and consecutive SAY lines are valid. The spoken/typed question takes priority: general questions never attach irrelevant frames, and screen-dependent questions may attach frames with user intent first. Screen marks use a separate transparent click-through layer, normalized 0–1000 coordinates, native bounds checks, no clicking, and 12 s expiry or earlier when explanation ends.
 
 ## Decisions already made (don't undo without a reason)
@@ -92,18 +119,22 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
 
 ## Brain/provider architecture
 
-The provider is isolated to three places:
-- `src-tauri/src/ask.rs`: fixed OpenAI Responses URL, sensitive Bearer header, request allowlist and streamed lifecycle events in `sse.rs`. Screen frames attach in Rust via `watch.rs::attach_frames` as data-only JPEG input_image blocks when relevant.
-- `src/prompt.ts`: stable developer prefix, conversation input, model and reasoning settings; `settings.ts` migrates old Claude model IDs without losing other preferences.
-- `secret.rs`: OpenAI Credential Manager entry. The existing Claude entry stays intact for rollback. Never ask for a key in chat.
-
-The line protocol is provider independent; visual and voice tools are local. One URL, no browser network and no automatic premium processing. End-of-text is not response completion; failed/incomplete streams are surfaced rather than treated as success.
+- `src/prompt.ts` builds a provider-neutral request `{model, system[], messages[], max_tokens, deep}`. Keep the prompt
+  SHORT (a test caps it): every word is read before the first word is spoken. It was cut from ~16.7k to ~8k characters.
+- `src-tauri/src/ask.rs` checks it (`parse_request`), picks the provider from the model ID, and builds the Anthropic
+  Messages body (thinking disabled for Haiku when not deep, effort low/high, prompt caching on the system prompt and
+  the conversation, screen frames before the question) or the OpenAI Responses body (store:false, no tools).
+- `sse.rs` understands both event streams. Raw API error text is never shown (it can quote the key).
+- `secret.rs`: one Credential Manager entry per provider.
 
 ## Checking your work
 
 - `npm test` (vitest), `npx tsc --noEmit`, `npm run check:no-fs`. The embedded frontend is built by Tauri when packaging Windows.
+- Rust unit tests run on Linux too if ONNX Runtime is on hand: `ORT_LIB_LOCATION=<dir with libonnxruntime.so> ORT_PREFER_DYNAMIC_LINK=1 LD_LIBRARY_PATH=<same> cargo test --lib`
+  (the `onnxruntime` wheel from PyPI has the .so). `ORT_SKIP_DOWNLOAD=1 cargo check` compiles without it.
 - The full Tauri crate needs Windows (or GTK/WebKit on Linux) to compile; CI is the compile check.
-- CI (`.github/workflows/build-windows.yml`): a single Windows job runs unit tests and the security guard, then
+- CI (`.github/workflows/build.yml`): a Linux job (deb + AppImage, non-blocking self-test under xvfb) and a Windows job.
+  The Windows job runs unit tests and the security guard, then
   `cargo test` (incl. voice faster than real time), installer build, and an **app self-test**
   (`ARS_SELFTEST=1 ars.exe`) that loads voice + ears, speaks and transcribes a sentence, prints
   `=== ARS SELFTEST === … === END ===`, then presses the orb's ✕ and must exit (fails on timeout).
@@ -117,3 +148,8 @@ The line protocol is provider independent; visual and voice tools are local. One
   called from Rust like ask.rs, with the same key-handling rules.
 - Cancelling (Esc) stops waiting, but the HTTP request finishes in the background.
 - Ideas Tommy mentioned earlier: saved lessons. Screen annotation is implemented as a bounded click-through primary-monitor overlay; native Windows behavior still needs user confirmation.
+- Next planned (2026-12-18): measure real speed on Tommy's PC with the timer, then grow the parts library from the
+  topics he actually asks about. Optional later: GPT-Image-2.5 Flare as a "show me a real picture" extra (window 3),
+  never the main visual (~12-15 s, flat image, no streaming).
+- Browser opening, the folder pickers and the key stores are only compile-checked by CI on each system; Tommy tests them by hand.
+- The Linux self-test is non-blocking until it's proven on CI (no sound card or desktop keyring there).

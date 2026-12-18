@@ -41,6 +41,12 @@ export class BoxRouter {
     return { box: this.current, reset: title };
   }
 
+  /** Window 2, the 3D model: set up beside the current window without moving to it. */
+  side(title: string): BoxAction {
+    this.titles[2] = title;
+    return { box: 2, reset: title };
+  }
+
   focus(box: Box): BoxAction | null {
     if (this.titles[box] === null) return null;
     const i = this.stack.indexOf(box);

@@ -8,6 +8,9 @@ When something clicks, or Tommy gets it right, say "Bingpot!" instead of "bingo"
 import type { Settings } from "./types";
 
 const KEY = "ars.settings.v1";
+const SETTINGS_VERSION = 2;
+/** A Claude (claude-…) or OpenAI (gpt-…) model ID. */
+export const MODEL_ID = /^(claude|gpt)-[a-z0-9.-]{1,90}$/i;
 
 export type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
@@ -22,8 +25,10 @@ function readRaw(store: StorageLike): Record<string, unknown> {
 
 export function loadSettings(store: StorageLike = localStorage): Settings {
   const s = readRaw(store);
-  // Older ARS versions persisted Claude IDs. Never send those to OpenAI.
-  const model = (v: unknown, d: string) => typeof v === "string" && /^gpt-[a-z0-9.-]+$/i.test(v.trim()) ? v.trim() : d;
+  // Version 2: Claude Haiku is the default again. Settings saved before that (the GPT-only
+  // build) start on the new defaults; after that, any Claude or GPT model ID is kept.
+  const fresh = s.v === SETTINGS_VERSION;
+  const model = (v: unknown, d: string) => fresh && typeof v === "string" && MODEL_ID.test(v.trim()) ? v.trim() : d;
   return {
     fastModel: model(s.fastModel, FAST_MODEL),
     deepModel: model(s.deepModel, DEEP_MODEL),
@@ -37,11 +42,10 @@ export function loadSettings(store: StorageLike = localStorage): Settings {
 
 /** Saves models, style and voice speed only. The API key never goes into web storage. */
 export function saveSettings(s: Settings, store: StorageLike = localStorage): void {
-  store.setItem(KEY, JSON.stringify({ fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode, voice: s.voice, wake: s.wake, persona: s.persona }));
+  store.setItem(KEY, JSON.stringify({ v: SETTINGS_VERSION, fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode, voice: s.voice, wake: s.wake, persona: s.persona }));
 }
 
-/** Remove a v0 plaintext credential; never migrate an Anthropic key to OpenAI.
- * The old native Credential Manager entry is left intact for rollback. */
+/** Remove a v0 plaintext credential from web storage. Keys live only in Credential Manager. */
 export function discardLegacyKey(store: StorageLike): boolean {
   const raw = readRaw(store);
   if (!Object.prototype.hasOwnProperty.call(raw, "apiKey")) return false;

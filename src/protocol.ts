@@ -22,8 +22,13 @@ export type Finish = "matte" | "metal" | "gloss" | "glass";
 export type SimulationCmd =
   | { k: "sim"; preset: "engine"; area: Area; phase: EnginePhase | "cycle" }
   | { k: "sim"; preset: "pendulum"; area: Area; length: number; gravity: number };
+/** Ready-made parts the 3D renderer builds in detail (parts3d.ts). */
+export const PART_NAMES = ["gear", "piston", "conrod", "crankshaft", "valve", "propeller", "fan", "turbine", "wing", "wheel", "bolt", "nozzle", "tank", "battery", "motor", "magnet", "lens", "coil", "pipe"] as const;
+export type PartName = (typeof PART_NAMES)[number];
+export type PartMove = "spin" | "pump" | "swing";
 export type Obj3 = {
-  type: "sphere" | "ellipsoid" | "box" | "cylinder" | "cone" | "torus" | "bond" | "arrow" | "line" | "orbit" | "helix" | "surface" | "label" | "plane" | "tube" | "loft" | "sweep" | "flow";
+  name?: PartName; n?: number; len?: number; s?: number; move?: PartMove; amp?: number;
+  type: "part" | "sphere" | "ellipsoid" | "box" | "cylinder" | "cone" | "torus" | "bond" | "arrow" | "line" | "orbit" | "helix" | "surface" | "label" | "plane" | "tube" | "loft" | "sweep" | "flow";
   c: Color;
   finish?: Finish; inner?: number; arc?: number; hex?: string; group?: string; repeat?: Repeat3; sections?: Section3[]; count?: number; period?: number;
   p?: V3; r?: number; h?: number; size?: V3; tube?: number; from?: V3; to?: V3; pts?: V3[]; turns?: number;
@@ -43,6 +48,10 @@ export type Cmd =
   | { k: "zoom"; t: string }
   | { k: "back" }
   | { k: "note"; t: string }
+  | { k: "model"; t: string }
+  | { k: "open"; url: string }
+  | { k: "list"; path: string }
+  | { k: "read"; path: string }
   | { k: "graph"; area: Area; dir: "LR" | "TB"; nodes: GraphNode[]; edges: GraphEdge[] }
   | { k: "icon"; n: string; p: Pt; s: number; c: Color; t?: string }
   | { k: "math"; tex: string; p: Pt; s: number; c: Color }
@@ -59,7 +68,10 @@ export type Cmd =
 
 /** Commands that are not drawn but steer the session. */
 export type SceneCmd = Extract<Cmd, { k: "page" } | { k: "zoom" } | { k: "back" } | { k: "focus" }>;
-export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "keep" } | { k: "say" } | { k: "note" } | SceneCmd>;
+/** Commands that act outside the windows (open a site, read a shared folder) or open window 2. */
+export type ActionCmd = Extract<Cmd, { k: "model" } | { k: "open" } | { k: "list" } | { k: "read" }>;
+export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "keep" } | { k: "say" } | { k: "note" } | SceneCmd | ActionCmd>;
+export const isAction = (c: Cmd): c is ActionCmd => c.k === "model" || c.k === "open" || c.k === "list" || c.k === "read";
 
 export const isScene = (c: Cmd): c is SceneCmd => c.k === "page" || c.k === "zoom" || c.k === "back" || c.k === "focus";
 
@@ -86,12 +98,29 @@ const num = (v: unknown, lo: number, hi: number, dflt = 0): number => {
 const X = (v: unknown) => num(v, -50, BOARD_W + 50);
 const Y = (v: unknown) => num(v, -50, BOARD_H + 50);
 const color = (v: unknown, dflt: Color): Color => (COLORS.includes(v as Color) ? (v as Color) : dflt);
+/** An http(s) address without credentials, normalised; anything else is refused. */
+export function webUrl(raw: string): string | null {
+  const t = raw.trim().replace(/^<|>$/g, "");
+  if (t.length > 2000) return null;
+  try {
+    const u = new URL(/^https?:\/\//i.test(t) ? t : `https://${t}`);
+    if ((u.protocol !== "https:" && u.protocol !== "http:") || u.username || u.password || !u.hostname.includes(".")) return null;
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+/** A plain path (Rust decides whether it's inside a shared folder). */
+function localPath(raw: string): string | null {
+  const t = raw.trim().replace(/^["']|["']$/g, "");
+  return t && t.length <= 1000 && !/[\u0000-\u001f]/.test(t) ? t : null;
+}
 const width = (v: unknown) => num(v, 1, 12, 3);
 const clean = (s: unknown, max: number) =>
   typeof s === "string" ? s.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "";
 
 export function parseLine(line: string): Cmd | null {
-  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|FOCUS|BACK|NOTE|KEEP)\b\s*:?\s*(.*)$/i.exec(line);
+  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|FOCUS|BACK|NOTE|KEEP|MODEL|OPEN|LIST|READ)\b\s*:?\s*(.*)$/i.exec(line);
   if (!m) return null;
   const kind = m[1].toUpperCase();
   const rest = m[2].trim();
@@ -103,6 +132,15 @@ export function parseLine(line: string): Cmd | null {
   if (kind === "KEEP") return { k: "keep" };
   if (kind === "NOTE") return rest ? { k: "note", t: clean(rest, 200) } : null;
   if (kind === "SAY") return rest ? { k: "say", t: clean(rest, 600) } : null;
+  if (kind === "MODEL") return { k: "model", t: clean(rest, 120) || "3D model" };
+  if (kind === "OPEN") {
+    const url = webUrl(rest);
+    return url ? { k: "open", url } : null;
+  }
+  if (kind === "LIST" || kind === "READ") {
+    const path = localPath(rest);
+    return path ? { k: kind === "LIST" ? "list" : "read", path } : null;
+  }
 
   let o: Record<string, unknown>;
   try {
@@ -260,7 +298,7 @@ function parseGraph(o: Record<string, unknown>): Cmd | null {
   return { k: "graph", area, dir: o.dir === "TB" ? "TB" : "LR", nodes, edges };
 }
 
-const TYPES3 = new Set(["sphere", "ellipsoid", "box", "cylinder", "cone", "torus", "bond", "arrow", "line", "orbit", "helix", "surface", "label", "plane", "tube", "loft", "sweep", "flow"]);
+const TYPES3 = new Set(["part", "sphere", "ellipsoid", "box", "cylinder", "cone", "torus", "bond", "arrow", "line", "orbit", "helix", "surface", "label", "plane", "tube", "loft", "sweep", "flow"]);
 const c3 = (v: unknown) => bounded3(v, -50, 50, 0);
 const v3 = (v: unknown): V3 | undefined => (Array.isArray(v) && v.length >= 3 ? [c3(v[0]), c3(v[1]), c3(v[2])] : undefined);
 
@@ -273,7 +311,17 @@ function parseScene3d(o: Record<string, unknown>): Cmd | null {
     if (!raw || typeof raw !== "object") continue;
     const r = raw as Record<string, unknown>;
     if (typeof r.type !== "string" || !TYPES3.has(r.type)) continue;
-    const ob: Obj3 = { type: r.type as Obj3["type"], c: color(r.c, "orange") };
+    const ob: Obj3 = { type: r.type as Obj3["type"], c: color(r.c, r.type === "part" ? "amber" : "orange") };
+    if (r.type === "part") {
+      if (!PART_NAMES.includes(r.name as PartName)) continue;
+      ob.name = r.name as PartName;
+      if (typeof r.n === "number") ob.n = Math.round(num(r.n, 1, 48));
+      if (typeof r.len === "number") ob.len = bounded3(r.len, 0.05, 30);
+      if (typeof r.amp === "number") ob.amp = bounded3(r.amp, 0.05, 10);
+      if (typeof r.period === "number") ob.period = bounded3(r.period, 0.25, 60);
+      ob.s = bounded3(r.s, 0.05, 20, 1);
+      if (r.move === "spin" || r.move === "pump" || r.move === "swing") ob.move = r.move;
+    }
     if (typeof r.hex === "string" && /^#[0-9a-f]{6}$/i.test(r.hex)) ob.hex = r.hex;
     const group = groupId(r.group);
     if (r.group !== undefined && (!group || !ids.has(group))) continue;
@@ -318,6 +366,7 @@ function parseScene3d(o: Record<string, unknown>): Cmd | null {
       const sections = parseSections(r.sections); if (!sections) continue;
       ob.sections = sections;
     }
+    if (r.type === "part" && r.name === "pipe" && (!ob.pts || ob.pts.length < 2 || ob.pts.length > 32)) continue;
     if (r.type === "sweep" || r.type === "flow") {
       if (!ob.pts || ob.pts.length < 2 || ob.pts.length > 32 || ob.pts.every(p=>p.every((n,i)=>n===ob.pts![0][i]))) continue;
       if (r.type === "flow") {
