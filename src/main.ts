@@ -201,7 +201,7 @@ function cancel(): void {
   void clearScreenMarks().catch(() => {});
 }
 
-/** Did the person ask to open a site themselves? Then OPEN goes straight to Firefox. */
+/** Did the person ask to open a site themselves? Then OPEN goes straight to their browser. */
 const wantsSite = (q: string) =>
   /\b(open|go to|take me to|pull up|bring up|launch|search (for|on)|look up|find me|show me (the|a) (site|website|page|video|link)|ouvre|va sur)\b/i.test(q);
 let pendingLink: string | null = null;
@@ -575,7 +575,7 @@ function renderKeyState(): void {
   for (const p of ["anthropic", "openai"] as ProviderId[]) {
     const u = keyUi[p];
     u.status.textContent = keysSaved[p]
-      ? `A ${PROVIDER_NAME[p]} key is saved in Windows Credential Manager. Type a new one to replace it.`
+      ? `A ${PROVIDER_NAME[p]} key is saved in your system key store. Type a new one to replace it.`
       : p === "anthropic" ? "No Claude key saved yet." : "Only needed for GPT models.";
     u.input.placeholder = keysSaved[p] ? "saved - type to replace" : u.hint;
     u.remove.hidden = !keysSaved[p];

@@ -237,9 +237,18 @@ async fn pick_folder() -> Result<Option<std::path::PathBuf>, String> {
         .await
         .map_err(|_| "The folder picker closed unexpectedly.".to_string())
 }
-#[cfg(not(windows))]
+/// Linux: the desktop's own folder picker, through the XDG portal.
+#[cfg(target_os = "linux")]
 async fn pick_folder() -> Result<Option<std::path::PathBuf>, String> {
-    Err("Sharing folders is only supported on Windows.".into())
+    Ok(rfd::AsyncFileDialog::new()
+        .set_title("Share a folder with ARS (read-only)")
+        .pick_folder()
+        .await
+        .map(|h| h.path().to_path_buf()))
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+async fn pick_folder() -> Result<Option<std::path::PathBuf>, String> {
+    Err("Sharing folders isn't supported on this system.".into())
 }
 
 #[tauri::command]
@@ -599,6 +608,28 @@ fn navigation_allowed(url: &tauri::Url) -> bool {
     }
 }
 
+/// WebKitGTK (the Linux webview) refuses the microphone unless the app allows it. Allow
+/// the microphone only (never the camera or screen), and only for ARS's own orb window.
+#[cfg(target_os = "linux")]
+fn allow_microphone(app: &AppHandle) {
+    use webkit2gtk::glib::prelude::Cast;
+    use webkit2gtk::{PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebViewExt};
+    let Some(win) = app.get_webview_window("main") else { return };
+    let _ = win.with_webview(|wv| {
+        let view = wv.inner();
+        if let Some(settings) = WebViewExt::settings(&view) {
+            settings.set_enable_media_stream(true);
+        }
+        view.connect_permission_request(|_, req| {
+            match req.downcast_ref::<UserMediaPermissionRequest>() {
+                Some(m) if m.is_for_audio_device() && !m.is_for_video_device() => req.allow(),
+                _ => req.deny(),
+            }
+            true
+        });
+    });
+}
+
 pub fn run() {
     tauri::Builder::default()
         .manage(Folders(secret::default_store("allowed-folders")))
@@ -632,6 +663,8 @@ pub fn run() {
         )
         .setup(|app| {
             place_bar(app.handle());
+            #[cfg(target_os = "linux")]
+            allow_microphone(app.handle());
             if let Err(e) = add_tray(app) {
                 eprintln!("ARS: couldn't add the tray icon ({e})");
             }

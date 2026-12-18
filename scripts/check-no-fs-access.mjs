@@ -1,6 +1,6 @@
 // Guard: ARS must have no way to write files, and no way to read them except the
 // folders Tommy shares in Settings (read-only, folders.rs). It starts no programs
-// except Firefox / the default browser for a web page (browser.rs).
+// except the default browser for a web page (browser.rs).
 // Fails CI if someone adds a file/shell/dialog/opener plugin, widens permissions,
 // uses filesystem or process APIs anywhere else in Rust, adds any write API, re-enables
 // file drag-and-drop, gives the webview network access, or lets frontend code handle a key.
@@ -35,7 +35,7 @@ for (const f of rust) {
   for (const pat of [/\bFile::create/, /OpenOptions/, /fs::write/, /create_dir/, /remove_(file|dir)/, /fs::rename/, /fs::copy/, /set_permissions/, /fs::(hard_link|soft_link)|::fs::symlink/]) {
     if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (ARS never writes files)`);
   }
-  // Starting another program is allowed only in browser.rs (Firefox or the default browser).
+  // Starting another program is allowed only in browser.rs (the default browser).
   // std::process::exit (to quit) is fine everywhere.
   if (f !== "browser.rs") for (const pat of [/std::process(?!::exit\b)/, /Command::new/]) if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat}`);
   if (/tauri_plugin_(fs|shell|dialog|opener|process)/.test(src)) problems.push(`src-tauri/src/${f} uses a forbidden Tauri plugin`);
@@ -43,7 +43,7 @@ for (const f of rust) {
 {
   const b = read("src-tauri/src/browser.rs").split("#[cfg(test)]")[0];
   const launches = [...b.matchAll(/Command::new\(([^)]*)\)/g)].map((m) => m[1].trim());
-  for (const l of launches) if (l !== "exe" && l !== '"explorer.exe"') problems.push(`browser.rs starts ${l} (only Firefox or explorer.exe)`);
+  for (const l of launches) if (l !== '"explorer.exe"' && l !== '"xdg-open"') problems.push(`browser.rs starts ${l} (only the default browser: explorer.exe on Windows, xdg-open on Linux)`);
   if (!/check_url\(raw\)\?/.test(b)) problems.push("browser.rs must check the address before opening it");
 }
 

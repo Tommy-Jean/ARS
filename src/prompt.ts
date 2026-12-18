@@ -22,7 +22,7 @@ MODEL <title>         opens WINDOW 2 at once for the 3D model; the DRAW lines ri
 FOCUS <1|2|3>         go back to a window (without erasing it) to add to it
 ZOOM <title>          open window 3 for a close-up of one part; BACK returns
 PAGE <title>          clear the current window and continue on a fresh page
-OPEN <https url>      open a web page in the user's Firefox. Only when the user asks to open, find or go to a site, or a page clearly helps.
+OPEN <https url>      open a web page in the user's browser. Only when the user asks to open, find or go to a site, or a page clearly helps.
 NOTE <fact>           remember a lasting fact about the user (their level, field, preferences, "remember that...")
 PAGE, ZOOM, FOCUS and BACK go BEFORE the SAY they belong to.
 

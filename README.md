@@ -3,7 +3,7 @@
 A live teacher and visual explainer. Talk to it, let it look at your screen, and it explains
 out loud while it draws the idea (diagrams, animations, and boxes pointing at things on your screen).
 
-**Status: v0.** Windows desktop app built with Tauri 2 + TypeScript. Claude Haiku 5.5 (thinking off) is the brain;
+**Status: v0.** Windows and Linux (Ubuntu 24.04+) desktop app built with Tauri 2 + TypeScript. Claude Haiku 5.5 (thinking off) is the brain;
 ✦ Go deeper uses Claude Sonnet 5.5. GPT models still work with an OpenAI key.
 **Working on this code (human or AI agent)? Read [AGENTS.md](AGENTS.md) first**: rules, decisions and next steps.
 
@@ -42,9 +42,9 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
   when the voice started, window 1's first drawing, when the 3D model arrived, and when the answer was complete.
 - **Context**: ARS remembers what it drew. Older answers are kept as "DREW 3D model: Fan, Turbine…" lines, and every
   question says what's in window 1 and window 2 right now, so "make the fan red" works.
-- **Web pages**: OPEN <url> opens a page in Firefox (or the default browser). If you asked for a site it opens at once;
+- **Web pages**: OPEN <url> opens a page in your default browser. If you asked for a site it opens at once;
   otherwise ARS shows an "Open site ↗" button.
-- **Shared folders (read-only)**: add folders in Settings with the Windows folder picker. ARS can then LIST and READ
+- **Shared folders (read-only)**: add folders in Settings with your system's folder picker. ARS can then LIST and READ
   text files inside them (never anywhere else, never writing, never files that look like passwords or keys).
 - **Voice**: Kokoro-82M on your PC, run natively in Rust (George, Fable, Emma, Heart). Continues with captions if the natural voice is temporarily unavailable.
 - **Ears**: Moonshine on your PC, with a voice-activity detector. "Hey ARS" is matched on short local
@@ -55,7 +55,7 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
   `src/mic.ts`, `src/vad.ts`, `src/wake.ts`, `src/asr.worker.ts` (ears), `src/choreo.ts` (speech ↔ drawing sync),
   `src/board.ts` (pen), `src/scene3d.ts` (3D), `src/svgclean.ts`, `src/boxes.ts`, `src/memory.ts`, `src/protocol.ts`,
   `src/prompt.ts`, `src/session.ts`, `src/parts3d.ts`, `src/describe.ts`. Rust: `lib.rs`, `ask.rs`, `sse.rs`, `watch.rs`,
-  `secret.rs`, `tts.rs`, `folders.rs` (read-only shared folders), `browser.rs` (Firefox).
+  `secret.rs`, `tts.rs`, `folders.rs` (read-only shared folders), `browser.rs` (default browser).
 
 ## Run it
 
@@ -70,7 +70,10 @@ npx tauri dev       # the desktop app
 npx tauri build     # Windows installer (NSIS)
 ```
 
-CI builds the Windows installer: **Actions → Build (Windows) → ARS-windows-installer**. No standalone web build is produced unless explicitly requested. Enter API keys only in ARS Settings, never in a chat. A Claude key saved by an earlier ARS version is picked up again automatically (same Credential Manager entry).
+CI builds both: **Actions → Build (Windows + Linux)** → `ARS-windows-installer` (Windows) or `ARS-linux`
+(a `.deb` for Ubuntu 24.04+: `sudo apt install ./ARS_*.deb`; or the AppImage). On Linux your key is saved in the desktop
+keyring. On Ubuntu's default Wayland session the Ctrl+Alt+A hotkey and screen watching are limited; click the orb or
+say "Hey ARS". No standalone web build is produced unless explicitly requested. Enter API keys only in ARS Settings, never in a chat. A Claude key saved by an earlier ARS version is picked up again automatically (same Credential Manager entry).
 
 ## Visual testing playground (no API key, no installer)
 
@@ -94,11 +97,11 @@ The playground source remains available for explicitly requested offline visual 
 ## Security
 
 - **Files**: ARS never writes, renames or deletes files. It reads only inside the folders you share in Settings
-  (added only through the Windows folder picker, so nothing can add one behind your back), with every path resolved
+  (added only through the system folder picker, so nothing can add one behind your back), with every path resolved
   and checked, files over 200 KB cut short, and anything that looks like a password or key refused. The list of shared
-  folders is kept in Windows Credential Manager, out of the webview's reach. With no folder shared, ARS can't see any file.
-- **Programs**: the only program ARS can start is Firefox (or the default browser, via explorer.exe) with one checked
-  http(s) address. No shell.
+  folders is kept in Windows Credential Manager or the Linux keyring, out of the webview's reach. With no folder shared, ARS can't see any file.
+- **Programs**: the only program ARS can start is your default browser (explorer.exe on Windows, xdg-open on Linux)
+  with one checked http(s) address. No shell.
 - **Network**: the webview has no network access (its CSP allows no hosts). Only Rust (`ask.rs`) goes online, to two
   hard-coded URLs (Claude and OpenAI), and the keys never reach the webview.
 - It blocks file drag-and-drop and webview navigation to anything but its own UI. Screen capture is the primary display only.

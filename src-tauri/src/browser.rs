@@ -1,4 +1,4 @@
-//! Opens a web page in Firefox (or in the default browser when Firefox isn't installed).
+//! Opens a web page in the person's default browser (Windows or Linux).
 //! Only http(s) addresses without credentials, passed as a single argument (no shell).
 //! This is the only Rust file allowed to start another program (`npm run check:no-fs`).
 
@@ -13,34 +13,33 @@ pub fn check_url(raw: &str) -> Result<String, String> {
     Ok(u.to_string())
 }
 
+/// Open the page in the person's default browser, whichever it is.
 #[cfg(windows)]
 pub fn open(raw: &str) -> Result<(), String> {
-    use std::path::PathBuf;
-    use std::process::Command;
     let url = check_url(raw)?;
-    let mut firefox: Vec<PathBuf> = vec![
-        PathBuf::from(r"C:\Program Files\Mozilla Firefox\firefox.exe"),
-        PathBuf::from(r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe"),
-    ];
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        firefox.push(PathBuf::from(local).join(r"Mozilla Firefox\firefox.exe"));
-    }
-    if let Some(exe) = firefox.into_iter().find(|p| p.is_file()) {
-        return Command::new(exe)
-            .arg("-new-tab")
-            .arg(&url)
-            .spawn()
-            .map(|_| ())
-            .map_err(|_| "Couldn't start Firefox.".to_string());
-    }
-    // No Firefox: the Windows default browser.
-    Command::new("explorer.exe").arg(&url).spawn().map(|_| ()).map_err(|_| "Couldn't open the browser.".to_string())
+    // explorer.exe hands an http(s) address to the default browser.
+    std::process::Command::new("explorer.exe")
+        .arg(&url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "Couldn't open your browser.".to_string())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn open(raw: &str) -> Result<(), String> {
+    let url = check_url(raw)?;
+    // xdg-open hands it to the desktop's default browser.
+    std::process::Command::new("xdg-open")
+        .arg(&url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "Couldn't open your browser (xdg-open is missing).".to_string())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn open(raw: &str) -> Result<(), String> {
     check_url(raw)?;
-    Err("Opening web pages is only supported on Windows.".into())
+    Err("Opening web pages isn't supported on this system.".into())
 }
 
 #[cfg(test)]

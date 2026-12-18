@@ -5,13 +5,19 @@ this file covers the rules, the decisions already made, and what to do next.
 
 ## The owner
 
-Tommy builds ARS and tests it on his own Windows PC by installing the build from GitHub Actions
+Tommy builds ARS and tests it on his own Windows PC, and now also an Ubuntu laptop, by installing the build from GitHub Actions
 (he does not build locally). He wants plain-language explanations and working results, and
 judges ARS by using it: speed, how natural the voice is, and how good the drawings are.
 
 ## Build target — owner's standing instruction
 
-**Windows desktop only by default.** Tommy explicitly does not want a web version, standalone HTML playground, browser preview, or separate web build unless he asks for it. Do not build, publish, or upload those on routine changes. Keep the existing playground source for an explicit future request. The embedded webview frontend is required by the Tauri Windows installer; compiling that frontend as part of packaging Windows is not a separate web version. Keep fast unit tests, security checks and the real Windows application self-test.
+**Windows and Linux desktop** (Tommy, 2026-12-18: "Windows only" was a first view; he wants a Linux version too).
+One codebase, one repo: the few system-specific bits sit side by side behind `#[cfg(windows)]` / `#[cfg(target_os = "linux")]`.
+CI builds both (`ARS-windows-installer`, `ARS-linux` with a .deb and an AppImage, built on Ubuntu 24.04 because the
+bundled ONNX Runtime needs glibc 2.38+). On Linux: keys go in the desktop keyring (Secret Service; in memory only if no
+keyring runs), folders are picked with the XDG portal picker, the microphone is allowed in WebKitGTK for the orb window
+only, and pages open with xdg-open. On Wayland the global hotkey and screen capture are limited; clicking the orb and
+"Hey ARS" work. Still: Tommy explicitly does not want a web version, standalone HTML playground, browser preview, or separate web build unless he asks for it. Do not build, publish, or upload those on routine changes. Keep the existing playground source for an explicit future request. The embedded webview frontend is required by the Tauri Windows installer; compiling that frontend as part of packaging Windows is not a separate web version. Keep fast unit tests, security checks and the real Windows application self-test.
 
 ## What ARS is
 
@@ -31,7 +37,7 @@ What Tommy has asked for so far (all built):
 - **Keep context** of what was drawn in each window (describe.ts: DREW lines in memory, window contents in each question).
 - **Instant first words**: short clips in ARS's own voice, pre-made at startup, played when a question ends.
 - **Speed timer** in every answer's diagnostics (clip, API first text, first SAY, voice start, window 1, 3D, complete).
-- **Open web pages in Firefox** (OPEN line) and **read-only access to folders Tommy shares in Settings** (LIST/READ).
+- **Open web pages in the default browser** (OPEN line) and **read-only access to folders Tommy shares in Settings** (LIST/READ).
 - Natural local voice (Kokoro: George default, Fable, Emma, Heart), "Hey ARS" wake word, local speech recognition.
 - Screen watching starts when you talk to it. ARS must stay capturable by OBS/Discord/NVIDIA
   (do NOT set contentProtected); it blanks its own windows out of the frames it sends.
@@ -47,12 +53,13 @@ What Tommy has asked for so far (all built):
 
 1. **API keys.** Tommy types them into ARS Settings only. They are stored in Windows
    Credential Manager (service `ARS`, users `anthropic-api-key` and `openai-api-key`, `src-tauri/src/secret.rs`) and read
-   only by Rust. It is never returned to the webview, logged, printed or committed. Never ask
+   only by Rust (on Linux: the desktop keyring, same service and user names). It is never returned to the webview, logged, printed or committed. Never ask
    Tommy for the key and never put it in a chat, file or CI secret.
 2. **No file writes, no shell; reads only in shared folders.** Tommy asked (2026-12-18) for two exceptions, both
-   enforced by the guard: `folders.rs` may READ inside folders he picked with the Windows folder picker (list kept in
-   Credential Manager user `allowed-folders`; never writes; refuses secret-looking files), and `browser.rs` may start
-   Firefox or explorer.exe with one checked http(s) URL. Nothing else. No Tauri fs, shell, dialog, opener, process or http plugins;
+   enforced by the guard: `folders.rs` may READ inside folders he picked with the system folder picker (list kept in
+   the key store, user `allowed-folders`; never writes; refuses secret-looking files), and `browser.rs` may start
+   the DEFAULT browser (explorer.exe on Windows, xdg-open on Linux) with one checked http(s) URL. Tommy: "not
+   necessarily Firefox, any default browser". Nothing else. No Tauri fs, shell, dialog, opener, process or http plugins;
    no filesystem code in Rust; only `std::process::exit` from std::process. Capabilities
    (`src-tauri/capabilities/default.json`) allow only `core:default`,
    `core:window:allow-start-dragging`, `core:window:allow-hide`. `npm run check:no-fs` enforces
@@ -126,7 +133,8 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
 - Rust unit tests run on Linux too if ONNX Runtime is on hand: `ORT_LIB_LOCATION=<dir with libonnxruntime.so> ORT_PREFER_DYNAMIC_LINK=1 LD_LIBRARY_PATH=<same> cargo test --lib`
   (the `onnxruntime` wheel from PyPI has the .so). `ORT_SKIP_DOWNLOAD=1 cargo check` compiles without it.
 - The full Tauri crate needs Windows (or GTK/WebKit on Linux) to compile; CI is the compile check.
-- CI (`.github/workflows/build-windows.yml`): a single Windows job runs unit tests and the security guard, then
+- CI (`.github/workflows/build.yml`): a Linux job (deb + AppImage, non-blocking self-test under xvfb) and a Windows job.
+  The Windows job runs unit tests and the security guard, then
   `cargo test` (incl. voice faster than real time), installer build, and an **app self-test**
   (`ARS_SELFTEST=1 ars.exe`) that loads voice + ears, speaks and transcribes a sentence, prints
   `=== ARS SELFTEST === … === END ===`, then presses the orb's ✕ and must exit (fails on timeout).
@@ -143,4 +151,5 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
 - Next planned (2026-12-18): measure real speed on Tommy's PC with the timer, then grow the parts library from the
   topics he actually asks about. Optional later: GPT-Image-2.5 Flare as a "show me a real picture" extra (window 3),
   never the main visual (~12-15 s, flat image, no streaming).
-- Firefox, the folder picker and Credential Manager code paths are Windows-only and only compile-checked by CI.
+- Browser opening, the folder pickers and the key stores are only compile-checked by CI on each system; Tommy tests them by hand.
+- The Linux self-test is non-blocking until it's proven on CI (no sound card or desktop keyring there).

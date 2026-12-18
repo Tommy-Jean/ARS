@@ -34,7 +34,7 @@ export const folderAdd = () => call<string[]>("folder_add");
 export const folderRemove = (path: string) => call<string[]>("folder_remove", { path });
 export const folderList = (path: string) => call<string>("folder_list", { path });
 export const folderRead = (path: string) => call<string>("folder_read", { path });
-/** Open a web page in Firefox (or the default browser). */
+/** Open a web page in the default browser. */
 export const openUrl = (url: string) => call<void>("open_url", { url });
 
 export const startWatch = () => call<void>("start_watch");

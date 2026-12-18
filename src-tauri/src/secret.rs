@@ -1,8 +1,9 @@
-//! Where the API keys live (one entry per provider), plus other small private settings.
+//! Where the API keys live (one entry per provider), plus other small private settings:
+//! Windows Credential Manager, or the desktop keyring on Linux.
 //!
 //! On Windows the key is kept in Credential Manager, under the current Windows
 //! user. It is only ever read by Rust code in this process and is never sent to
-//! the webview. On other platforms (development only) an in-memory store is used
+//! the webview. On Linux, if no keyring is running, the key is kept in memory only
 //! and nothing is persisted.
 
 use std::sync::Mutex;
@@ -32,48 +33,87 @@ impl SecretStore for MemStore {
     }
 }
 
-#[cfg(windows)]
-pub struct WinStore(&'static str);
-
-#[cfg(windows)]
-impl WinStore {
-    fn entry(&self) -> Result<keyring::Entry, String> {
-        keyring::Entry::new("ARS", self.0)
-            .map_err(|e| format!("Couldn't open Windows Credential Manager: {e}"))
-    }
+/// The system's own secret store: Windows Credential Manager, or on Linux the desktop
+/// keyring (GNOME Keyring / KWallet, through the Secret Service).
+#[cfg(any(windows, target_os = "linux"))]
+pub struct KeyringStore {
+    account: &'static str,
+    /// Linux only: if no keyring is running, the key is kept in memory until ARS closes.
+    #[cfg(target_os = "linux")]
+    fallback: MemStore,
 }
 
-#[cfg(windows)]
-impl SecretStore for WinStore {
-    fn get(&self) -> Result<Option<String>, String> {
+#[cfg(any(windows, target_os = "linux"))]
+const STORE_NAME: &str = if cfg!(windows) { "Credential Manager" } else { "the system keyring" };
+
+#[cfg(any(windows, target_os = "linux"))]
+impl KeyringStore {
+    fn entry(&self) -> Result<keyring::Entry, String> {
+        keyring::Entry::new("ARS", self.account).map_err(|e| format!("Couldn't open {STORE_NAME}: {e}"))
+    }
+    fn get_saved(&self) -> Result<Option<String>, String> {
         match self.entry()?.get_password() {
             Ok(p) => Ok(Some(p)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("Couldn't read the key from Credential Manager: {e}")),
+            Err(e) => Err(format!("Couldn't read from {STORE_NAME}: {e}")),
         }
     }
-    fn set(&self, value: &str) -> Result<(), String> {
-        self.entry()?
-            .set_password(value)
-            .map_err(|e| format!("Couldn't save the key to Credential Manager: {e}"))
+    fn set_saved(&self, value: &str) -> Result<(), String> {
+        self.entry()?.set_password(value).map_err(|e| format!("Couldn't save to {STORE_NAME}: {e}"))
     }
-    fn delete(&self) -> Result<(), String> {
+    fn delete_saved(&self) -> Result<(), String> {
         match self.entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!("Couldn't remove the key from Credential Manager: {e}")),
+            Err(e) => Err(format!("Couldn't remove it from {STORE_NAME}: {e}")),
         }
     }
 }
 
-/// `account` names the Credential Manager entry: "anthropic-api-key" (the same entry
-/// earlier ARS versions used, so a saved Claude key still works), "openai-api-key", or
-/// "allowed-folders".
+#[cfg(windows)]
+impl SecretStore for KeyringStore {
+    fn get(&self) -> Result<Option<String>, String> {
+        self.get_saved()
+    }
+    fn set(&self, value: &str) -> Result<(), String> {
+        self.set_saved(value)
+    }
+    fn delete(&self) -> Result<(), String> {
+        self.delete_saved()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl SecretStore for KeyringStore {
+    fn get(&self) -> Result<Option<String>, String> {
+        match self.get_saved() {
+            Ok(Some(v)) => Ok(Some(v)),
+            _ => self.fallback.get(),
+        }
+    }
+    fn set(&self, value: &str) -> Result<(), String> {
+        if let Err(e) = self.set_saved(value) {
+            eprintln!("ARS: {e}; keeping it in memory until ARS closes.");
+        }
+        self.fallback.set(value)
+    }
+    fn delete(&self) -> Result<(), String> {
+        self.fallback.delete()?;
+        self.delete_saved()
+    }
+}
+
+/// `account` names the entry: "anthropic-api-key" (the same entry earlier ARS versions
+/// used, so a saved Claude key still works), "openai-api-key", or "allowed-folders".
 pub fn default_store(account: &'static str) -> Box<dyn SecretStore> {
     #[cfg(windows)]
     {
-        Box::new(WinStore(account))
+        Box::new(KeyringStore { account })
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Box::new(KeyringStore { account, fallback: MemStore::default() })
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = account;
         Box::new(MemStore::default())
