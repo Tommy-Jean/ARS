@@ -19,6 +19,7 @@ import { answerDiagnostics, runAnswer, type Answer } from "./session";
 import { DEFAULT_PERSONA, loadSettings, discardLegacyKey, MODEL_ID, saveSettings } from "./settings";
 import { wantsScreen } from "./screen-context";
 import { Speaker, VOICES } from "./speaker";
+import { addEntry, formatLog, loadLog, verdict, type SpeedEntry } from "./speedlog";
 import type { Mode } from "./types";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -251,7 +252,7 @@ async function ask(question: string, deep = false): Promise<void> {
   const requestedAt = askedAt ?? performance.now();
   askedAt = null;
   const since = () => Math.round(performance.now() - requestedAt);
-  const timer = { clip: null as number | null, voice: null as number | null, window1: null as number | null, model: null as number | null };
+  const timer = { clip: null as number | null, voice: null as number | null, window1: null as number | null, model: null as number | null, complete: null as number | null, voiceEnd: null as number | null };
   // Instant first words in ARS's own voice while the answer is on its way.
   if (!deep && speaker.filler()) timer.clip = since();
   let firstPlaybackMs: number | null = null;
@@ -261,12 +262,29 @@ async function ask(question: string, deep = false): Promise<void> {
   let diagnosticResult: { answers: Answer[]; model: string; effort: string } | null = null;
   function timeline(): string {
     const a = diagnosticResult?.answers[0];
-    const done = diagnosticResult ? sec(since()) : "—";
+    const v = speedEntry() ? verdict(speedEntry()!) : "";
     return [
       `SPEED (from the end of your question)`,
       `Instant clip: ${timer.clip === null ? "not ready yet" : sec(timer.clip)}  |  API first text: ${sec(a?.firstTokenMs ?? null)}  |  First SAY: ${sec(a?.firstSayMs ?? null)}`,
-      `Voice starts: ${sec(timer.voice)}  |  Window 1 drawing: ${sec(timer.window1)}  |  3D model (window 2): ${sec(timer.model)}  |  Answer complete: ${done}`,
+      `Voice starts: ${sec(timer.voice)}  |  Window 1 drawing: ${sec(timer.window1)}  |  3D model (window 2): ${sec(timer.model)}  |  Answer complete: ${sec(timer.complete)}  |  Voice ends: ${timer.voiceEnd === null ? "still talking" : sec(timer.voiceEnd)}`,
+      ...(v ? [v] : []),
     ].join("\n");
+  }
+  function speedEntry(): SpeedEntry | null {
+    const a = diagnosticResult?.answers[0];
+    if (!diagnosticResult) return null;
+    return {
+      at: new Date(Date.now() - since()).toISOString(), question, model: diagnosticResult.model,
+      clip: timer.clip, firstText: a?.firstTokenMs ?? null, firstSay: a?.firstSayMs ?? null, voice: timer.voice,
+      window1: timer.window1, model3d: timer.model, complete: timer.complete, voiceEnd: timer.voiceEnd,
+    };
+  }
+  /** The last word is spoken (or the answer had nothing left to say): log this answer's timings once. */
+  function voiceEnded(): void {
+    if (my !== gen || timer.voiceEnd !== null || !diagnosticResult) return;
+    timer.voiceEnd = since();
+    addEntry(speedEntry()!);
+    publishDiagnostics();
   }
   function publishDiagnostics(): void {
     if (my !== gen || !diagnosticResult) return;
@@ -337,7 +355,7 @@ async function ask(question: string, deep = false): Promise<void> {
     },
     () => {
       if (my !== gen) return;
-      if (responseComplete) void clearScreenMarks().catch(() => {});
+      if (responseComplete) { void clearScreenMarks().catch(() => {}); voiceEnded(); }
       setOrb(responseComplete ? "idle" : "thinking");
       if (responseComplete) hideSoon();
       else statusEl.textContent = "Continuing the explanation…";
@@ -411,6 +429,7 @@ async function ask(question: string, deep = false): Promise<void> {
       if (my !== gen) return;
     }
     responseComplete = true;
+    timer.complete = since();
     c.finish();
     memory.addExchange(question, answers.map((a) => a.raw).join(""));
     const t = timer.model !== null ? `3D model in ${sec(timer.model)}` : answers[0].visual.firstDrawMs !== null ? `${sec(answers[0].visual.firstDrawMs)} to DRAW` : "No DRAW received";
@@ -419,6 +438,7 @@ async function ask(question: string, deep = false): Promise<void> {
     publishDiagnostics();
     setDeeper(true);
     if (!speaker.speaking) {
+      voiceEnded();
       window.setTimeout(() => { if (my === gen) void clearScreenMarks().catch(() => {}); }, 1500);
       setOrb("idle");
       hideSoon();
@@ -796,6 +816,19 @@ $("voice-check").addEventListener("click", async () => {
   out.hidden = false;
   out.textContent = "Checking…";
   out.textContent = await voiceCheck();
+});
+
+// Speed log: the last answers' timings, shown and copied so Tommy can paste them into a chat.
+$("speed-log").addEventListener("click", async () => {
+  const out = $("check-out");
+  const text = formatLog(loadLog());
+  out.hidden = false;
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied = true;
+  } catch { /* clipboard blocked: the text is still shown to select by hand */ }
+  out.textContent = (copied ? "Copied to the clipboard.\n\n" : "") + text;
 });
 
 // --- start ------------------------------------------------------------------------------------

@@ -36,7 +36,9 @@ What Tommy has asked for so far (all built):
   arrives while the voice is still explaining window 1. Window 3 = ZOOM close-up.
 - **Keep context** of what was drawn in each window (describe.ts: DREW lines in memory, window contents in each question).
 - **Instant first words**: short clips in ARS's own voice, pre-made at startup, played when a question ends.
-- **Speed timer** in every answer's diagnostics (clip, API first text, first SAY, voice start, window 1, 3D, complete).
+- **Speed timer** in every answer's diagnostics (clip, API first text, first SAY, voice start, window 1, 3D, complete,
+  voice end, and whether the 3D arrived before the voice finished). The last 30 answers are kept in a **speed log**
+  (`src/speedlog.ts`, localStorage); Settings → "Speed log" shows it and copies it so Tommy can paste it into a chat.
 - **Open web pages in the default browser** (OPEN line) and **read-only access to folders Tommy shares in Settings** (LIST/READ).
 - Natural local voice (Kokoro: George default, Fable, Emma, Heart), "Hey ARS" wake word, local speech recognition.
 - Screen watching starts when you talk to it. ARS must stay capturable by OBS/Discord/NVIDIA
@@ -92,7 +94,7 @@ orb window (index.html, src/main.ts)           explanation boxes (board.html, sr
   boxes.ts: which box gets the drawing, what's on screen (KEEP/TITLE/ZOOM/BACK)
   memory.ts: history (12 exchanges) + notes in localStorage
 Rust (src-tauri/src): lib.rs commands, windows, tray, hotkey, quit; ask.rs + sse.rs streaming to
-  OpenAI Responses API; secret.rs key; watch.rs screen capture (xcap); tts.rs Kokoro voice via ONNX Runtime (ort).
+  the Anthropic Messages API (or OpenAI Responses API for GPT IDs); secret.rs keys; watch.rs screen capture (xcap); tts.rs Kokoro voice via ONNX Runtime (ort).
 ```
 
 The model answers in a line protocol, one command per line (full spec and examples in `src/prompt.ts`):
@@ -111,7 +113,11 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
   text → phonemes/tokens in the webview. Reason: ONNX Runtime's wasm helper threads crash inside WebView2
   ("Uncaught [object Event]"), which made the in-browser voice hang. Natural voice stays preferred; if local synthesis is unavailable, continue with captions and drawings rather than silently switching to the Windows voice. Bound native voice generation to one in-flight call and never wait indefinitely for playback.
 - **Speech recognition stays in a web worker, single-threaded** for the same reason.
-- **Brain: OpenAI GPT-6.2 Sol.** Normal requests use `reasoning.effort: "low"`, 4,000 output tokens for facts/chat and 10,000 for visual explanations. Deep requests use medium effort and 16,000 output tokens. Stable developer instructions lead the input for automatic caching. Standard processing only, `store:false`, streaming Responses API; Rust strips tools and arbitrary request fields. No new paid calls for each visual. Model ID is editable in Settings (GPT IDs only).
+- **Brain: Claude Haiku 5.5** (Tommy's choice, 2026-12-18), thinking off and effort low for normal answers, 8,000 output
+  tokens; "Go deeper" uses Sonnet 5.5 with effort high and 16,000 tokens. Tommy wants to stay on Haiku alone (one brain)
+  and only add a second, visual brain if real timings show the 3D model can't keep up. GPT IDs still work with an OpenAI
+  key (Responses API, effort low/medium, `store:false`); the earlier GPT-6.2 Sol switch (2026-12-17) was reverted.
+  Rust strips tools and arbitrary request fields. No new paid calls for each visual. Model IDs are editable in Settings.
 - **Progressive explanation:** quickly stream TITLE/KEEP, a useful SAY, and simple schematic marks while natural voice starts; the same stream continues generating the detailed 3D data. A validated `scene3d` with `replace:true` replaces a preliminary sketch only once its geometry is constructed, instead of wiping the board in advance. Graphs/2D and spoken-only answers remain valid. First line, SAY, playback and DRAW timings are shown in board diagnostics; the first real SAY is captioned immediately during local synthesis.
 - Emergency quit Ctrl+Alt+Q is handled natively, and the forced-exit watchdog starts before window operations. Hotkey Ctrl+Alt+A (Ctrl+Alt+Space clashed with Claude desktop and crashed ARS); registration failure is non-fatal.
 - Roamies (KenKaiii/Roamies) was a visual reference only; it's AGPL, so no code was copied. Keep it that way.
@@ -148,6 +154,23 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
   called from Rust like ask.rs, with the same key-handling rules.
 - Cancelling (Esc) stops waiting, but the HTTP request finishes in the background.
 - Ideas Tommy mentioned earlier: saved lessons. Screen annotation is implemented as a bounded click-through primary-monitor overlay; native Windows behavior still needs user confirmation.
+- **Tommy's confirmed list (2026-12-18), do these in small batches, after he has tested the last one:**
+  1. Interrupt by voice: today the orb or Esc cuts ARS off, but the mic is off while ARS talks. He wants to talk over it.
+  2. No fixed number of windows: Haiku decides what the question needs (cap around 3-4), ideally planned up front.
+  3. Visuals fit the question: a formula gets diagrams and the formula written out; 3D only when it helps (geometry, machines).
+  4. Markers in the speech: every drawn piece gets a name, and SAY lines carry markers so ARS circles/points at the
+     named piece exactly as the voice says it, and shifts emphasis (e.g. formula → graph, fading the old focus). Draw fast;
+     sync the pointing, not the drawing speed.
+  5. Point back: Tommy clicks or circles part of a drawing to ask about it, zoom in or add detail; the question carries
+     what's on the board and what he pointed at.
+  6. Feedback notes: after a session he tells ARS what to do better; ARS keeps it in a notes file read with every question
+     (NOT rewriting its own code), plus a Settings page to view, edit and delete those notes.
+  7. Voice swap: the TTS model behind one setting so Kokoro can be swapped (e.g. Orpheus, Apache-2.0 code, Llama-based
+     weights: ship the Llama licence and credit). Keep Kokoro for now.
+  8. Multi-monitor: ARS watches the screen its orb sits on; dragging the orb to another monitor switches to that one
+     (capture and boards are primary-display only today).
+  Parked, fix undecided: clutter (drawings land on top of each other because the model picks coordinates blind; Tommy
+  rejected fixed layout slots). Done 2026-12-18: speed log, speech-friendly SAY rules, this notes cleanup.
 - Next planned (2026-12-18): measure real speed on Tommy's PC with the timer, then grow the parts library from the
   topics he actually asks about. Optional later: GPT-Image-2.5 Flare as a "show me a real picture" extra (window 3),
   never the main visual (~12-15 s, flat image, no streaming).

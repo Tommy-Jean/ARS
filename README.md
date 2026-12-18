@@ -39,7 +39,8 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
   thinking off and a prompt half the old size. Haiku writes far faster than ARS speaks, so it finishes the spoken
   explanation and simple diagram in a second or two, then builds the 3D model for window 2 while the voice is still talking.
 - **Speed timer**: every answer shows, in the boards' diagnostics, when the clip played, the API's first text, first SAY,
-  when the voice started, window 1's first drawing, when the 3D model arrived, and when the answer was complete.
+  when the voice started, window 1's first drawing, when the 3D model arrived, when the answer was complete and when
+  the voice finished. Settings → **Speed log** shows and copies the last 30 answers' timings.
 - **Context**: ARS remembers what it drew. Older answers are kept as "DREW 3D model: Fan, Turbine…" lines, and every
   question says what's in window 1 and window 2 right now, so "make the fan red" works.
 - **Web pages**: OPEN <url> opens a page in your default browser. If you asked for a site it opens at once;

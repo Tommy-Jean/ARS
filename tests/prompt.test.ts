@@ -22,7 +22,7 @@ describe("provider-neutral request", () => {
   it("teaches the two-window order: quick answer, simple window 1, then the 3D model in window 2", () => {
     const t = systemText(buildRequest({ question: "how does a jet engine work?", history: [], settings, deep: false }));
     for (const s of ["TITLE", "KEEP", "SAY", "DRAW", "MODEL", "FOCUS", "ZOOM", "BACK", "PAGE", "OPEN", "NOTE", "THE ORDER", "WINDOW 1", "WINDOW 2", "PARTS",
-      '"type":"part"', "gear", "piston", "crankshaft", "propeller", "fan", "turbine", "wing", "wheel", "\"move\"", "spin", "pump", '"graph"', '"scene3d"', '"sim"', "1000 x 600", "DREW"]) {
+      '"type":"part"', "gear", "piston", "crankshaft", "propeller", "fan", "turbine", "wing", "wheel", "\"move\"", "spin", "pump", '"graph"', '"scene3d"', '"sim"', "1000 x 600", "DREW", "write for the ear", "x squared"]) {
       expect(t).toContain(s);
     }
     // No folder instructions unless folders are shared.
