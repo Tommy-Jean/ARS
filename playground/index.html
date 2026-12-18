@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; worker-src blob: data:; frame-src 'self' about:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>ARS Visual Lab</title>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="orb" aria-hidden="true"></span><div><strong>ARS</strong><span>Visual Lab</span></div></div>
+    <span class="local"><i></i> Offline · no API calls</span>
+  </header>
+  <main>
+    <section class="intro">
+      <div><h1>Visual testing playground</h1><p>Explore the real ARS renderer using recorded lesson commands.</p></div>
+      <div class="preset"><label for="sample">Example lesson</label><select id="sample"></select><small id="sample-detail"></small></div>
+    </section>
+    <div class="workspace">
+      <section class="preview panel" aria-label="Board preview">
+        <div class="panel-head"><h2>Explanation boxes</h2><div id="tabs" role="tablist" aria-label="Choose explanation box"></div></div>
+        <div id="board-area" class="board-area"><div id="empty" class="empty"><span class="orb big"></span><strong>Ready to draw</strong><span>Play a lesson or render its finished visuals.</span></div></div>
+        <div class="controls">
+          <button id="play" class="primary" title="Play with simulated sentence timing">▶ Play</button>
+          <button id="step" title="Draw the next sentence">▸ Step</button>
+          <button id="all" title="Render the entire lesson quickly">Render all</button>
+          <button id="reset" title="Clear boards and return to the beginning">↺ Reset</button>
+          <div class="speed"><label for="speed">Speed</label><select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></div>
+        </div>
+        <section class="caption-area" aria-live="polite"><div class="caption-top"><span>SIMULATED NARRATION</span><span id="position">0 / 0</span></div><p id="caption">Press Play to follow the lesson sentence by sentence.</p><progress id="progress" max="1" value="0"></progress></section>
+      </section>
+      <section class="editor panel" aria-label="Protocol editor">
+        <div class="panel-head"><h2>Lesson commands</h2><button id="restore" class="quiet" title="Restore the selected example">Restore</button></div>
+        <label class="sr-only" for="source">ARS line protocol</label>
+        <textarea id="source" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="editor-help"></textarea>
+        <p id="editor-help">Edit TITLE, SAY, DRAW, ZOOM and BACK lines, or paste a complete ARS response. Play applies your edits.</p>
+        <div id="validation" class="validation" aria-live="polite"></div>
+        <details id="issues" hidden><summary>Validation details</summary><ul id="issue-list"></ul></details>
+      </section>
+    </div>
+    <section class="lower panel" aria-label="Playback log">
+      <div class="panel-head"><h2>Playback log</h2><div id="runtime" class="runtime" role="status">Ready</div></div>
+      <ol id="log"><li class="muted">Playback activity will appear here.</li></ol>
+    </section>
+  </main>
+  <footer>1000 × 600 logical board · Same pen renderer, graph layout, plots, formulas, SVG sanitizer and 3D engine as ARS. Narration timing is simulated; microphone and AI are not loaded.</footer>
+  <!-- BOARD_BUNDLE -->
+  <!-- APP_BUNDLE -->
+</body>
+</html>

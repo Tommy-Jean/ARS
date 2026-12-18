@@ -56,6 +56,24 @@ npx tauri build     # Windows installer (NSIS)
 
 CI builds the Windows installer on every push: **Actions → Build (Windows) → artifact**.
 
+## Visual testing playground (no API key, no installer)
+
+Use **Actions → Build (Windows) → ARS-visual-playground** to download the ZIP artifact, extract
+`ARS-Visual-Lab.html`, and open it in a modern browser (Chrome or Edge recommended).
+The single HTML file is standalone: no local server, network access, voice models, or Anthropic
+account required. You can choose a sample lesson, edit/paste the real line protocol, play it,
+pause between sentences, step through it, or render the finished boards. ZOOM and BACK are shown
+as separate box tabs. Invalid commands are reported by line number and skipped; NOTE is ignored.
+The board uses ARS's actual renderer (not a mockup); speech duration is simulated, not an audio test.
+
+For developers:
+```bash
+npm ci
+npm run build:playground    # dist-playground/ARS-Visual-Lab.html; not part of the installed app
+npx playwright install chromium
+npm run test:playground     # opens the portable file and exercises all sample lessons
+```
+
 ## Known v0 limits / next steps
 
 - The API key is stored in Windows Credential Manager for your Windows account. That protects it from

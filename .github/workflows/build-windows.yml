@@ -28,11 +28,19 @@ jobs:
       - run: npm run check:no-fs
       - run: npm test
       - run: npm run build
+      # Portable offline visual review, using the actual board renderer; no voice models or API required.
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build:playground
+      - run: npm run test:playground
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ARS-visual-playground
+          path: dist-playground/ARS-Visual-Lab.html
+          if-no-files-found: error
       # The voice and speech models, end to end: Kokoro speaks, Moonshine transcribes.
       - run: npm run models
       - run: npm run test:voice
       # The built app with the real models, in Chromium: does the voice and the recognizer load?
-      - run: npx playwright install --with-deps chromium
       - run: npm run build
       - name: Voice check in the browser (Chromium)
         run: npm run test:browser

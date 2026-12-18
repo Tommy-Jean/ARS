@@ -9,7 +9,7 @@ import { BOARD_H, BOARD_W, type Color, type DrawCmd, type Pt } from "./protocol"
 import { durationMs, partialPolyline, planBatch, polylineLength, roundRectPoints, shapePoints } from "./draw";
 import { layoutGraph } from "./layout";
 import { samplePlot } from "./plot";
-import { hideBoard } from "./bridge";
+import { hideBoard, inApp } from "./bridge";
 import { Scene3D } from "./scene3d";
 import { cleanSvg } from "./svgclean";
 
@@ -103,7 +103,21 @@ let texWorker: Worker | null = null;
 const texWaiting = new Map<string, ((svg: string) => void)[]>();
 function texToSvg(formula: string): Promise<string> {
   if (!texWorker) {
-    texWorker = new Worker(tex2svgUrl);
+    // Vite inlines the worker in the portable playground. Data-URL workers are
+    // not consistently supported inside sandboxed file:// frames; an in-memory
+    // blob works without an external script or network permission.
+    if (tex2svgUrl.startsWith("data:")) {
+      const comma = tex2svgUrl.indexOf(",");
+      const metadata = tex2svgUrl.slice(0, comma);
+      const payload = tex2svgUrl.slice(comma + 1);
+      const bytes = metadata.endsWith(";base64")
+        ? Uint8Array.from(atob(payload), c => c.charCodeAt(0))
+        : new TextEncoder().encode(decodeURIComponent(payload));
+      const url = URL.createObjectURL(new Blob([bytes], { type: "text/javascript" }));
+      texWorker = new Worker(url);
+      texWorker.addEventListener("message", () => URL.revokeObjectURL(url), { once: true });
+      texWorker.addEventListener("error", () => URL.revokeObjectURL(url), { once: true });
+    } else texWorker = new Worker(tex2svgUrl);
     texWorker.onmessage = (e: MessageEvent<{ formula: string; svg: string }>) => {
       const list = texWaiting.get(e.data.formula) ?? [];
       texWaiting.delete(e.data.formula);
@@ -370,6 +384,7 @@ let done: Prim[][] = [];
 let jobs: Job[] = [];
 let cur: { prims: Prim[]; total: number; t0: number; dur: number; clear: boolean } | null = null;
 let loading = false;
+let generation = 0;
 let raf = 0;
 let view = { k: 1, ox: 0, oy: 0 };
 
@@ -525,7 +540,9 @@ async function next(): Promise<void> {
   if (cur || loading || !jobs.length) return;
   const j = jobs.shift()!;
   loading = true;
+  const started = generation;
   const prims = await j.prims.catch(() => [] as Prim[]);
+  if (started !== generation) return; // a reset invalidated this asynchronous job
   loading = false;
   if (j.cmd.k === "clear") {
     done = [];
@@ -551,7 +568,7 @@ function kick(): void {
 }
 
 /** Queue a sentence's shapes to be drawn across `ms`. If the pen is behind, catch up first. */
-function play(cmds: DrawCmd[], ms: number): void {
+export function play(cmds: DrawCmd[], ms: number): void {
   if (jobs.length) jobs = jobs.map((j) => ({ ...j, dur: Math.min(j.dur, 120) }));
   if (cur) cur.dur = Math.min(cur.dur, performance.now() - cur.t0 + 150);
   const durs = planBatch(cmds, ms);
@@ -566,45 +583,54 @@ const statusEl = $("status");
 const dot = $("dot");
 const deeper = $<HTMLButtonElement>("deeper");
 
-function setStatus(text: string, kind: "thinking" | "live" | "done" | "error" | "" = ""): void {
+export function setStatus(text: string, kind: "thinking" | "live" | "done" | "error" | "" = ""): void {
   statusEl.textContent = text;
   dot.className = `dot ${kind}`;
 }
 
-deeper.addEventListener("click", () => void emit("ars:deeper"));
-$("close").addEventListener("click", () => {
-  void emit("ars:board-closed", me.label);
-  // Box 1 closes the whole explanation; boxes 2 and 3 close just themselves. Hide directly,
-  // and fall back to the app command.
-  const w = getCurrentWebviewWindow();
-  if (w.label === "board") void hideBoard().catch(() => w.hide().catch(() => {}));
-  else void w.hide().catch(() => hideBoard().catch(() => {}));
-});
-window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") void emit("ars:cancel");
-});
+/** The browser-only playground uses the same queue and drawing renderer as the desktop. */
+export function boardBusy(): boolean {
+  return loading || cur !== null || jobs.length > 0;
+}
 
-// --- events from the orb (sent to this window only) ----------------------------------------------
-const me = getCurrentWebviewWindow();
-void me.listen<{ title?: string }>("board:reset", (e) => {
+export function resetBoard(title = "…"): void {
+  generation++;
   clearScenes();
   done = [];
   jobs = [];
   cur = null;
-  titleEl.textContent = e.payload.title || "…";
+  loading = false;
+  if (raf) cancelAnimationFrame(raf);
+  raf = 0;
+  titleEl.textContent = title;
   deeper.hidden = true;
   setStatus("");
   render(performance.now());
-});
-void me.listen<string>("board:title", (e) => (titleEl.textContent = e.payload));
-void me.listen<{ cmds: DrawCmd[]; ms: number }>("board:play", (e) => play(e.payload.cmds, e.payload.ms));
-void me.listen<{ text: string; kind?: "thinking" | "live" | "done" | "error" }>("board:status", (e) =>
-  setStatus(e.payload.text, e.payload.kind ?? ""),
-);
-void me.listen<{ available: boolean; running: boolean }>("board:deep", (e) => {
-  deeper.hidden = !e.payload.available && !e.payload.running;
-  deeper.disabled = e.payload.running;
-  deeper.textContent = e.payload.running ? "✦ Thinking deeper…" : "✦ Go deeper";
-});
+}
+
+// Native app event wiring. A normal browser has no Tauri bridge.
+if (inApp()) {
+  const me = getCurrentWebviewWindow();
+  deeper.addEventListener("click", () => void emit("ars:deeper"));
+  $("close").addEventListener("click", () => {
+    void emit("ars:board-closed", me.label);
+    if (me.label === "board") void hideBoard().catch(() => me.hide().catch(() => {}));
+    else void me.hide().catch(() => hideBoard().catch(() => {}));
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") void emit("ars:cancel");
+  });
+  void me.listen<{ title?: string }>("board:reset", (e) => resetBoard(e.payload.title || "…"));
+  void me.listen<string>("board:title", (e) => (titleEl.textContent = e.payload));
+  void me.listen<{ cmds: DrawCmd[]; ms: number }>("board:play", (e) => play(e.payload.cmds, e.payload.ms));
+  void me.listen<{ text: string; kind?: "thinking" | "live" | "done" | "error" }>("board:status", (e) =>
+    setStatus(e.payload.text, e.payload.kind ?? ""),
+  );
+  void me.listen<{ available: boolean; running: boolean }>("board:deep", (e) => {
+    deeper.hidden = !e.payload.available && !e.payload.running;
+    deeper.disabled = e.payload.running;
+    deeper.textContent = e.payload.running ? "✦ Thinking deeper…" : "✦ Go deeper";
+  });
+}
 
 fit();
