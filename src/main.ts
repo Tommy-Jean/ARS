@@ -4,17 +4,18 @@ import { emitTo, listen as onEvent } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   askStream, clearApiKey, hasApiKey, hideBoard, hideExtraBoards, inApp, openBoard, quitApp, setApiKey, setBarSize, startWatch,
-  stopWatch,
+  stopWatch, showScreenMarks, clearScreenMarks,
 } from "./bridge";
 import { BoxRouter, type Box, type BoxAction } from "./boxes";
 import { Choreographer } from "./choreo";
 import { Memory } from "./memory";
-import { isScene, type SceneCmd } from "./protocol";
+import { isScene, type SceneCmd, type ScreenMark } from "./protocol";
 import { Mic } from "./mic";
 import { Orb, type OrbMode } from "./orb";
 import { buildRequest, DEEPER_PROMPT } from "./prompt";
 import { answerDiagnostics, runAnswer } from "./session";
 import { DEFAULT_PERSONA, loadSettings, migrateLegacyKey, saveSettings } from "./settings";
+import { wantsScreen } from "./screen-context";
 import { Speaker, VOICES } from "./speaker";
 import type { Mode } from "./types";
 
@@ -116,18 +117,20 @@ if (inApp()) {
 
 function scene(sc: SceneCmd): void {
   if (sc.k === "zoom") applyBox(router.zoom(sc.t || "…"));
+  else if (sc.k === "focus") { const a = router.focus(sc.box); if (a) applyBox(a); }
   else if (sc.k === "back") applyBox(router.back());
   else applyBox(router.page(sc.t || "…"));
 }
 
 function setDeeper(available: boolean, running = false): void {
   deeperBtn.disabled = !available || running;
-  deeperBtn.title = running ? "Thinking deeper…" : "Go deeper (Sonnet thinks it through)";
+  deeperBtn.title = running ? "Thinking deeper…" : "Go deeper (" + settings.deepModel + ")";
   toBox("board:deep", { available, running });
 }
 
 function setWatching(on: boolean): void {
   watching = on;
+  if (!on) void clearScreenMarks().catch(() => {});
   eyeBtn.setAttribute("aria-pressed", String(on));
   eyeBtn.title = on ? "Watching your screen. Click to stop." : "Watch my screen";
 }
@@ -149,6 +152,7 @@ function cancel(): void {
   choreo?.stop();
   choreo = null;
   speaker.stop();
+  void clearScreenMarks().catch(() => {});
 }
 
 async function ask(question: string, deep = false): Promise<void> {
@@ -158,32 +162,50 @@ async function ask(question: string, deep = false): Promise<void> {
   cancel();
   latestAudit = "";
   const my = gen;
+  const useScreen = watching && wantsScreen(question);
+  let responseComplete = false;
   const ctl = new AbortController();
   inflight = ctl;
   askForm.hidden = true;
   setDeeper(false, deep);
   setOrb("thinking");
-  show(deep ? "Thinking it through…" : `“${question}”`, deep ? settings.deepModel : watching ? "looking at your screen…" : "thinking…");
-  // With drawings already up, wait for the model's first line: KEEP adds to them, TITLE
-  // means a new subject and wipes them. With nothing up, start a fresh box right away.
+  show(deep ? "Thinking it through…" : `“${question}”`, deep ? settings.deepModel : useScreen ? "using screen context…" : "thinking…");
   const boards = router.onScreen();
-  let pendingStart = boards.length > 0;
-  if (!pendingStart) applyBox(deep ? router.keep() : router.start("…"));
+  let pendingTitle: string | null = null;
+  let boardOpened = false;
+  // A conversation-only answer should not clear previous drawings or create empty windows.
+  function ensureBoard(): void {
+    if (boardOpened) return;
+    if (pendingTitle !== null || !router.onScreen().length) {
+      void hideExtraBoards().catch(() => {});
+      applyBox(router.start(pendingTitle ?? "Explanation"));
+    } else applyBox(router.keep());
+    boardOpened = true;
+  }
   toBox("board:status", { text: deep ? "thinking deeper…" : "thinking…", kind: "thinking" });
   if(inApp()) for(const label of ["board","board-2","board-3"]) void emitTo(label,"board:diagnostics","").catch(()=>{});
 
   const c = new Choreographer(
     speaker,
-    (cmds, ms) => toBox("board:play", { cmds, ms }),
+    (cmds, ms) => {
+      if (my !== gen) return;
+      const marks = cmds.filter((d): d is ScreenMark => d.k === "screen");
+      if (marks.length && useScreen && watching) void showScreenMarks(marks.slice(0,6)).catch(() => {});
+      const drawings = cmds.filter(d => d.k !== "screen");
+      if (!drawings.length) return;
+      ensureBoard();
+      toBox("board:play", { cmds:drawings, ms });
+    },
     () => performance.now(),
-    scene,
+    (sc) => { ensureBoard(); scene(sc); },
     (text) => {
       if (my !== gen) return;
       setOrb("speaking");
-      show(text, deep ? "going deeper" : "");
+      show(text, speaker.captionsOnly ? "natural voice temporarily unavailable · captions" : deep ? "going deeper" : "");
     },
     () => {
       if (my !== gen) return;
+      if (responseComplete) void clearScreenMarks().catch(() => {});
       setOrb("idle");
       hideSoon();
     },
@@ -192,29 +214,21 @@ async function ask(question: string, deep = false): Promise<void> {
 
   let first = true;
   try {
-    const request = buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boards });
+    const request = buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boards, boardSlots: router.slots() });
     const res = await runAnswer({
       body: request,
-      frames: watching,
+      frames: useScreen,
       stream: askStream,
       signal: ctl.signal,
       onCmd: (cmd) => {
         if (my !== gen) return;
-        if (pendingStart) {
-          pendingStart = false;
-          if (cmd.k === "title" && !deep) {
-            void hideExtraBoards().catch(() => {});
-            applyBox(router.start(cmd.t));
-          } else applyBox(router.keep());
-        }
         if (first) {
           first = false;
           toBox("board:status", { text: "explaining", kind: "live" });
         }
         if (cmd.k === "keep") return;
         if (cmd.k === "title") {
-          router.setTitle(cmd.t);
-          toBox("board:title", cmd.t);
+          if (!deep || !boards.length) pendingTitle = cmd.t;
         }
         else if (cmd.k === "say") c.say(cmd.t);
         else if (cmd.k === "note") memory.addNote(cmd.t);
@@ -223,6 +237,7 @@ async function ask(question: string, deep = false): Promise<void> {
       },
     });
     if (my !== gen) return;
+    responseComplete = true;
     c.finish();
     memory.addExchange(question, res.raw);
     const t = res.visual.firstDrawMs !== null ? `${(res.visual.firstDrawMs / 1000).toFixed(1)}s to DRAW` : "No DRAW received";
@@ -237,11 +252,14 @@ async function ask(question: string, deep = false): Promise<void> {
     });
     setDeeper(true);
     if (!speaker.speaking) {
+      window.setTimeout(() => { if (my === gen) void clearScreenMarks().catch(() => {}); }, 1500);
       setOrb("idle");
       hideSoon();
     }
   } catch (e) {
     if (my !== gen || (e as Error).name === "AbortError") return;
+    c.stop();
+    void clearScreenMarks().catch(() => {});
     setOrb("error");
     show((e as Error).message, "", true);
     toBox("board:status", { text: "error", kind: "error" });
@@ -524,6 +542,19 @@ async function selfTest(): Promise<void> {
   lines.push(`settled after ${((performance.now() - t0) / 1000).toFixed(1)} s: voice ${speaker.state}, ears ${mic.recognizerReady ? "ready" : "not ready"}`);
   lines.push(...speaker.log, ...mic.log);
   lines.push(await voiceCheck());
+  if (speaker.state === "ready") {
+    // Exercise the actual playback queue, not just one synthesis invocation.
+    let complete = 0, silent = 0;
+    await new Promise<void>(resolve => {
+      const timeout = window.setTimeout(() => { speaker.stop(); resolve(); }, 45000);
+      for (const text of ["The natural voice is ready.", "The next sentence follows independently."]) {
+        speaker.say(text, () => { if (speaker.captionsOnly) silent++; }, () => {
+          if (++complete === 2) { clearTimeout(timeout); resolve(); }
+        });
+      }
+    });
+    lines.push(`voice queue: ${complete}/2 completed, ${silent} caption-only`);
+  } else lines.push("voice queue: unavailable");
   lines.push("quitting by pressing ✕ on the orb…");
   await invoke("selftest_report", { text: lines.join("\n") });
   $("close").click();
@@ -575,7 +606,7 @@ speaker.onState = (s, detail) => {
     return;
   }
   voiceReady = true;
-  if (s === "fallback") show(`The natural voice couldn't load (${detail}). Using the Windows voice for now.`, "", true);
+  if (s === "fallback") show(`The natural voice couldn't load (${detail}). Captions and drawings will continue.`, "", true);
   readyCheck();
 };
 mic.onAsrProgress = (pct) => {

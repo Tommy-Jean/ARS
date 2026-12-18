@@ -29,7 +29,10 @@ export type Obj3 = {
   p?: V3; r?: number; h?: number; size?: V3; tube?: number; from?: V3; to?: V3; pts?: V3[]; turns?: number;
   f?: string; x?: [number, number]; y?: [number, number]; t?: string; opacity?: number; wire?: boolean; rot?: V3;
 };
+export type ScreenMark = { k: "screen"; shape: "circle" | "arrow"; p: Area; c: Color };
 export type Cmd =
+  | ScreenMark
+  | { k: "focus"; box: 1 | 2 | 3 }
   | SimulationCmd
   | { k: "title"; t: string }
   | { k: "keep" }
@@ -55,10 +58,10 @@ export type Cmd =
   | { k: "clear" };
 
 /** Commands that are not drawn but steer the session. */
-export type SceneCmd = Extract<Cmd, { k: "page" } | { k: "zoom" } | { k: "back" }>;
+export type SceneCmd = Extract<Cmd, { k: "page" } | { k: "zoom" } | { k: "back" } | { k: "focus" }>;
 export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "keep" } | { k: "say" } | { k: "note" } | SceneCmd>;
 
-export const isScene = (c: Cmd): c is SceneCmd => c.k === "page" || c.k === "zoom" || c.k === "back";
+export const isScene = (c: Cmd): c is SceneCmd => c.k === "page" || c.k === "zoom" || c.k === "back" || c.k === "focus";
 
 /** Collects streamed text and hands back complete lines only. */
 export class LineSplitter {
@@ -88,13 +91,14 @@ const clean = (s: unknown, max: number) =>
   typeof s === "string" ? s.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "";
 
 export function parseLine(line: string): Cmd | null {
-  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|BACK|NOTE|KEEP)\b\s*:?\s*(.*)$/i.exec(line);
+  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|FOCUS|BACK|NOTE|KEEP)\b\s*:?\s*(.*)$/i.exec(line);
   if (!m) return null;
   const kind = m[1].toUpperCase();
   const rest = m[2].trim();
   if (kind === "TITLE") return rest ? { k: "title", t: clean(rest, 120) } : null;
   if (kind === "PAGE") return { k: "page", t: clean(rest, 120) };
   if (kind === "ZOOM") return { k: "zoom", t: clean(rest, 120) };
+  if (kind === "FOCUS") return /^[123]$/.test(rest) ? { k: "focus", box: Number(rest) as 1 | 2 | 3 } : null;
   if (kind === "BACK") return { k: "back" };
   if (kind === "KEEP") return { k: "keep" };
   if (kind === "NOTE") return rest ? { k: "note", t: clean(rest, 200) } : null;
@@ -112,6 +116,13 @@ export function parseLine(line: string): Cmd | null {
   const fill = o.fill === true ? { fill: true as const } : {};
   const dash = o.dash === true ? { dash: true as const } : {};
   switch (o.k) {
+    case "screen": {
+      if (o.shape !== "circle" && o.shape !== "arrow") return null;
+      if (p.length !== 4 || !p.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1000)) return null;
+      const a = p as Area;
+      if (o.shape === "circle" && (a[2] < 5 || a[3] < 5 || a[0] + a[2] > 1000 || a[1] + a[3] > 1000)) return null;
+      return {k:"screen",shape:o.shape,p:a,c:color(o.c,"orange")};
+    }
     case "line":
     case "arrow":
       if (p.length < 4) return null;

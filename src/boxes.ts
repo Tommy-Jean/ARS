@@ -32,9 +32,24 @@ export class BoxRouter {
   }
 
   zoom(title: string): BoxAction {
-    if (this.stack.length < 3) this.stack.push((this.stack.length + 1) as Box);
+    const existing = ([1, 2, 3] as Box[]).find(b => this.titles[b]?.trim().toLowerCase() === title.trim().toLowerCase());
+    if (existing) return this.focus(existing) ?? { box: this.current };
+    const free = ([2, 3] as Box[]).find(b => this.titles[b] === null);
+    if (free) this.stack.push(free);
+    else if (this.stack.length < 3) this.stack.push(([2, 3] as Box[]).find(b => !this.stack.includes(b))!);
     this.titles[this.current] = title;
     return { box: this.current, reset: title };
+  }
+
+  focus(box: Box): BoxAction | null {
+    if (this.titles[box] === null) return null;
+    const i = this.stack.indexOf(box);
+    this.stack = i >= 0 ? this.stack.slice(0, i + 1) : [...this.stack, box];
+    return { box };
+  }
+
+  slots(): { box: Box; title: string; active: boolean }[] {
+    return ([1, 2, 3] as Box[]).flatMap(box => this.titles[box] === null ? [] : [{box, title: this.titles[box]!, active: box === this.current}]);
   }
 
   back(): BoxAction {

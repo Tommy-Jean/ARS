@@ -1,0 +1,14 @@
+import {it,expect} from "vitest";
+import {wantsScreen} from "../src/screen-context";
+import {parseLine} from "../src/protocol";
+it("does not attach unrelated screenshots to general questions",()=>{
+  for(const q of ["How does a blimp work?","Explain how a turbine works","Show me a molecule","Tell me a joke"]) expect(wantsScreen(q)).toBe(false);
+  for(const q of ["What am I looking at?","Explain this button","Where should I click?","Circle the settings button","What is this?","Look at my screen"]) expect(wantsScreen(q)).toBe(true);
+});
+it("accepts only valid normalized screen marks and focus slots",()=>{
+  expect(parseLine('FOCUS 3')).toEqual({k:'focus',box:3});
+  expect(parseLine('FOCUS 4')).toBeNull();
+  expect(parseLine('DRAW {"k":"screen","shape":"circle","p":[100,100,200,100]}')).toMatchObject({k:'screen',shape:'circle'});
+  expect(parseLine('DRAW {"k":"screen","shape":"circle","p":[900,100,200,100]}')).toBeNull();
+  expect(parseLine('DRAW {"k":"screen","shape":"click","p":[1,2,3,4]}')).toBeNull();
+});

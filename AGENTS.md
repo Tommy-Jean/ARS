@@ -48,9 +48,8 @@ What Tommy has asked for so far (all built):
 
 ## Branches (important)
 
-As of 2026-12-17, **all current work is on branch `claude/credential-manager` (PR #2), not on `main`.**
-`main` is the old v0. Merge PR #2 (or branch from it) before starting, or you will rebuild
-features that already exist.
+As of 2026-12-17, **current visual and assistant work is on branch `codex/visual-playground` (PR #3), based on `claude/credential-manager` (PR #2), not on `main`.**
+`main` is the old v0. Continue on PR #3 unless Tommy asks to merge or use another branch.
 
 ## How it fits together
 
@@ -72,19 +71,19 @@ Rust (src-tauri/src): lib.rs commands, windows, tray, hotkey, quit; ask.rs + sse
 The model answers in a line protocol, one command per line (full spec and examples in `src/prompt.ts`):
 `TITLE`/`KEEP` (first line), `SAY <sentence>`, `DRAW <json>`, `PAGE`, `ZOOM`, `BACK`, `NOTE`.
 DRAW kinds: graph, icon, math, plot, bars, sim, scene3d, svg, box, line, arrow, rect, circle, curve, path, text, clear.
-Every DRAW is validated and clamped in `protocol.ts` before it reaches the board. Generic 3D animation uses bounded JSON geometry, groups, radial repeats, motion tracks and particle paths (`motion3d.ts`, `scene3d.ts`). No executable model output, network assets, or new capabilities. PAGE/ZOOM/BACK must precede the SAY they affect.
+Every DRAW is validated and clamped in `protocol.ts` before it reaches the board. Generic 3D animation uses bounded JSON geometry, groups, radial repeats, motion tracks and particle paths (`motion3d.ts`, `scene3d.ts`). No executable model output, network assets, or new capabilities. PAGE/ZOOM/FOCUS/BACK precede the SAY they affect. FOCUS revisits an actual existing board without erasing it. DRAW is optional and consecutive SAY lines are valid. The spoken/typed question takes priority: general questions never attach irrelevant frames, and screen-dependent questions may attach frames with user intent first. Screen marks use a separate transparent click-through layer, normalized 0–1000 coordinates, native bounds checks, no clicking, and 12 s expiry or earlier when explanation ends.
 
 ## Decisions already made (don't undo without a reason)
 
 - **Voice runs natively in Rust** (`tts.rs`, ONNX Runtime 1.31 via `ort` 2.0.0-rc.15, model embedded with
   `include_bytes!` from `src-tauri/models/kokoro-q8.onnx`, fetched by `npm run models`). kokoro-js only does
   text → phonemes/tokens in the webview. Reason: ONNX Runtime's wasm helper threads crash inside WebView2
-  ("Uncaught [object Event]"), which made the in-browser voice hang. Windows voices are the fallback.
+  ("Uncaught [object Event]"), which made the in-browser voice hang. Natural voice stays preferred; if local synthesis is unavailable, continue with captions and drawings rather than silently switching to the Windows voice. Bound native voice generation to one in-flight call and never wait indefinitely for playback.
 - **Speech recognition stays in a web worker, single-threaded** for the same reason.
 - Haiku simple requests: `thinking: {type: "disabled"}`, `output_config.effort: "low"`, max_tokens 4000. Explicit teaching/visual explanations use the same Haiku with high effort, default adaptive thinking, and max_tokens 10000 so it can plan detailed visuals. The board Stats button shows model/effort, time to DRAW, accepted/rejected commands, and local renderer skips; no raw sensitive content is logged.
-  Sonnet (deep): no thinking field, effort "high", 16000. Prompt caching on the system prompt and history.
+  Sonnet (deep): no thinking field, effort "high", 16000. Settings allow Sonnet 5.5 or Fable 5.2 as the interactive model (medium effort on teaching questions); no default/provider change without Tommy’s decision. Prompt caching on the system prompt and history.
   No `tool_choice` (it returned 400 on Sonnet 5.5).
-- Hotkey Ctrl+Alt+A (Ctrl+Alt+Space clashed with Claude desktop and crashed ARS); registration failure is non-fatal.
+- Emergency quit Ctrl+Alt+Q is handled natively, and the forced-exit watchdog starts before window operations. Hotkey Ctrl+Alt+A (Ctrl+Alt+Space clashed with Claude desktop and crashed ARS); registration failure is non-fatal.
 - Roamies (KenKaiii/Roamies) was a visual reference only; it's AGPL, so no code was copied. Keep it that way.
 - Drawings are fitted into the speech: a batch finishes in the first ~60% of its sentence (`draw.ts` planBatch).
 
@@ -107,7 +106,7 @@ doesn't change. Keep rule 3: one hard-coded URL, only from Rust, key never in th
   `cargo test` (incl. voice faster than real time), installer build, and an **app self-test**
   (`ARS_SELFTEST=1 ars.exe`) that loads voice + ears, speaks and transcribes a sentence, prints
   `=== ARS SELFTEST === … === END ===`, then presses the orb's ✕ and must exit (fails on timeout).
-  Read that block in the job log after every change. The installer is the artifact `ARS-windows-installer`.
+  Read that block in the job log after every change. The only uploaded normal-build artifact is `ARS-windows-installer`; browser/playground tests remain internal. The app self-test must complete the natural voice queue and quit cleanly.
 - Look up the real run URL with `gh run list` before giving Tommy a link; don't guess it.
 
 ## Open items / ideas
@@ -116,4 +115,4 @@ doesn't change. Keep rule 3: one hard-coded URL, only from Rust, key never in th
 - Photo-realistic image generation isn't built (ARS draws SVG illustrations itself). Would need an image API,
   called from Rust like ask.rs, with the same key-handling rules.
 - Cancelling (Esc) stops waiting, but the HTTP request finishes in the background.
-- Ideas Tommy mentioned earlier: drawing directly on top of the screen, saved lessons.
+- Ideas Tommy mentioned earlier: saved lessons. Screen annotation is implemented as a bounded click-through primary-monitor overlay; native Windows behavior still needs user confirmation.

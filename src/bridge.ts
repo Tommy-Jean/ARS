@@ -1,5 +1,6 @@
 // Calls into the Rust side. The API key is write-only from here, and screen frames
 // never come back to the webview: Rust attaches them to the request itself.
+import type { ScreenMark } from "./protocol";
 import type { StreamEvent, StreamFn } from "./session";
 
 const NEEDS_APP =
@@ -24,6 +25,8 @@ export const clearApiKey = () => call<void>("clear_api_key");
 
 export const startWatch = () => call<void>("start_watch");
 export const stopWatch = () => call<void>("stop_watch");
+export const showScreenMarks = (marks: ScreenMark[]) => call<void>("show_screen_marks", { marks });
+export const clearScreenMarks = () => call<void>("clear_screen_marks");
 
 export const showBoard = () => call<void>("show_board");
 /** Show explanation box 1, 2 or 3; resolves to its window label. */

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use image::{imageops::FilterType, DynamicImage, ImageEncoder};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -34,6 +34,7 @@ const DETAIL_H: f64 = 450.0;
 fn own_window_rects(app: &AppHandle) -> Vec<(i32, i32, u32, u32)> {
     app.webview_windows()
         .values()
+        .filter(|w| w.label() != "screen-overlay")
         .filter(|w| w.is_visible().unwrap_or(false))
         .filter_map(|w| {
             let p = w.outer_position().ok()?;
@@ -92,6 +93,7 @@ struct Watch {
     on: Arc<AtomicBool>,
     ring: Arc<Mutex<watch::FrameRing>>,
     epoch: Instant,
+    annotation_allowed: AtomicBool,
 }
 
 impl Watch {
@@ -112,8 +114,17 @@ fn start_watch(app: AppHandle, w: State<Watch>) -> Result<(), String> {
         let mut failures = 0;
         while on.load(Ordering::SeqCst) {
             let started = Instant::now();
+            let overlay = app.get_webview_window("screen-overlay");
+            if overlay.as_ref().is_some_and(|win| win.is_visible().unwrap_or(false)) {
+                std::thread::sleep(FRAME_EVERY);
+                continue;
+            }
             match grab_jpeg(FRAME_EDGE, FRAME_QUALITY, &own_window_rects(&app)) {
                 Ok(jpeg) => {
+                    if overlay.as_ref().is_some_and(|win| win.is_visible().unwrap_or(false)) {
+                        std::thread::sleep(FRAME_EVERY);
+                        continue;
+                    }
                     failures = 0;
                     let frame = watch::Frame {
                         at_ms: epoch.elapsed().as_millis() as u64,
@@ -142,7 +153,9 @@ fn start_watch(app: AppHandle, w: State<Watch>) -> Result<(), String> {
 
 /// Stop watching and forget every frame.
 #[tauri::command]
-fn stop_watch(w: State<Watch>) {
+fn stop_watch(app: AppHandle, w: State<Watch>) {
+    w.annotation_allowed.store(false, Ordering::SeqCst);
+    clear_overlay(&app);
     w.on.store(false, Ordering::SeqCst);
     if let Ok(mut r) = w.ring.lock() {
         r.clear();
@@ -198,8 +211,10 @@ async fn ask_stream(
         .inner()
         .get()?
         .ok_or_else(|| "Add your Anthropic API key in Settings first.".to_string())?;
-    if frames {
+    w.annotation_allowed.store(false, Ordering::SeqCst);
+    if frames && w.on.load(Ordering::SeqCst) {
         let picked = w.ring.lock().map_err(|_| "watch buffer unavailable")?.select(w.now_ms());
+        w.annotation_allowed.store(!picked.is_empty(), Ordering::SeqCst);
         watch::attach_frames(&mut body, &picked)?;
     }
     let mut thinking_sent = false;
@@ -223,8 +238,69 @@ async fn ask_stream(
 }
 
 #[tauri::command]
-fn cancel_ask(gen: State<AskGen>) {
+fn cancel_ask(app: AppHandle, gen: State<AskGen>, w: State<Watch>) {
+    w.annotation_allowed.store(false, Ordering::SeqCst);
+    clear_overlay(&app);
     gen.0.fetch_add(1, Ordering::SeqCst);
+}
+
+// --- temporary desktop annotations --------------------------------------------
+
+struct OverlayGen(Arc<AtomicU64>);
+
+#[derive(Clone, Deserialize, Serialize)]
+struct ScreenMark {
+    shape: String,
+    p: [f64; 4],
+    c: String,
+}
+impl ScreenMark {
+    fn valid(&self) -> bool {
+        let [x, y, a, b] = self.p;
+        self.p.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v))
+            && matches!(self.c.as_str(), "orange" | "amber" | "red" | "blue" | "green" | "white" | "dim")
+            && (self.shape == "arrow" || (self.shape == "circle" && a >= 5.0 && b >= 5.0 && x + a <= 1000.0 && y + b <= 1000.0))
+    }
+}
+
+fn clear_overlay(app: &AppHandle) {
+    app.state::<OverlayGen>().0.fetch_add(1, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window("screen-overlay") {
+        let _ = app.emit_to("screen-overlay", "screen:marks", Vec::<ScreenMark>::new());
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+fn clear_screen_marks(app: AppHandle) { clear_overlay(&app); }
+
+#[tauri::command]
+fn show_screen_marks(app: AppHandle, w: State<Watch>, overlay_gen: State<OverlayGen>, marks: Vec<ScreenMark>) -> Result<(), String> {
+    if !w.on.load(Ordering::SeqCst) || !w.annotation_allowed.load(Ordering::SeqCst) {
+        return Err("No screen context for this question".into());
+    }
+    if marks.is_empty() || marks.len() > 6 || !marks.iter().all(ScreenMark::valid) {
+        return Err("Invalid desktop annotations".into());
+    }
+    let win = app.get_webview_window("screen-overlay").ok_or("Screen overlay unavailable")?;
+    let monitor = win.primary_monitor().map_err(|e| e.to_string())?.ok_or("No primary screen")?;
+    // Fail closed: never show a fullscreen window unless clicks pass through it.
+    win.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
+    win.set_focusable(false).map_err(|e| e.to_string())?;
+    win.set_position(*monitor.position()).map_err(|e| e.to_string())?;
+    win.set_size(*monitor.size()).map_err(|e| e.to_string())?;
+    app.emit_to("screen-overlay", "screen:marks", marks).map_err(|e| e.to_string())?;
+    win.show().map_err(|e| e.to_string())?;
+    let generation = overlay_gen.0.clone();
+    let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(12));
+        let owner = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if generation.load(Ordering::SeqCst) == mine { clear_overlay(&owner); }
+        });
+    });
+    Ok(())
 }
 
 // --- windows ------------------------------------------------------------------
@@ -311,12 +387,10 @@ fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
     Ok(label)
 }
 
-/// Quit for sure: hide every window at once, ask Tauri to exit cleanly, and if anything
+/// Quit for sure: ask Tauri to exit cleanly, and if anything
 /// (a model thread, a stuck window) holds the process up, end it after 1.5 s anyway.
 fn quit(app: &AppHandle) {
-    for w in app.webview_windows().values() {
-        let _ = w.hide();
-    }
+    // Schedule the emergency exit BEFORE any call that might wait on a stuck window.
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_millis(1500));
         std::process::exit(0);
@@ -445,7 +519,9 @@ pub fn run() {
             on: Arc::new(AtomicBool::new(false)),
             ring: Arc::new(Mutex::new(watch::FrameRing::new(watch::RING_CAP))),
             epoch: Instant::now(),
+            annotation_allowed: AtomicBool::new(false),
         })
+        .manage(OverlayGen(Arc::new(AtomicU64::new(0))))
         .manage(AskGen(Arc::new(AtomicU64::new(0))))
         .manage(Arc::new(tts::Tts::default()))
         .plugin(
@@ -455,9 +531,10 @@ pub fn run() {
         )
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        let _ = app.emit("ars-hotkey", ());
+                        if shortcut.matches(Modifiers::CONTROL | Modifiers::ALT, Code::KeyQ) { quit(app); }
+                        else { let _ = app.emit("ars-hotkey", ()); }
                     }
                 })
                 .build(),
@@ -475,6 +552,9 @@ pub fn run() {
                 Code::KeyA,
             )) {
                 eprintln!("ARS: couldn't register Ctrl+Alt+A ({e}); global hotkey disabled.");
+            }
+            if let Err(e) = app.global_shortcut().register(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyQ)) {
+                eprintln!("ARS: couldn't register emergency exit Ctrl+Alt+Q ({e})");
             }
             Ok(())
         })
@@ -494,6 +574,8 @@ pub fn run() {
             cancel_ask,
             start_watch,
             stop_watch,
+            show_screen_marks,
+            clear_screen_marks,
             show_board,
             open_board,
             hide_board,
@@ -512,7 +594,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::navigation_allowed;
+    use super::{navigation_allowed, ScreenMark};
+
+    #[test]
+    fn annotation_bounds_and_shapes() {
+        let mut mark = ScreenMark { shape: "circle".into(), p: [10.,10.,20.,20.], c:"orange".into() };
+        assert!(mark.valid());
+        mark.p = [990.,10.,20.,20.];
+        assert!(!mark.valid());
+        mark.shape = "click".into();
+        assert!(!mark.valid());
+    }
 
     fn ok(u: &str) -> bool {
         navigation_allowed(&u.parse().unwrap())

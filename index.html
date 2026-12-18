@@ -43,8 +43,9 @@
           <label>Personality <textarea id="persona" rows="4" maxlength="2000" spellcheck="false"></textarea></label>
           <pre id="check-out" class="check-out" hidden></pre>
           <div class="two">
-            <label>Fast model <input id="fast-model" type="text" spellcheck="false" /></label>
-            <label>Deep model <input id="deep-model" type="text" spellcheck="false" /></label>
+            <label>Fast model <input id="fast-model" list="ars-models" type="text" spellcheck="false" /></label>
+            <datalist id="ars-models"><option value="claude-haiku-5-5">Haiku — fastest</option><option value="claude-sonnet-5-5">Sonnet — balanced</option><option value="claude-fable-5-2">Fable — advanced, higher cost</option></datalist>
+            <label>Deep model <input id="deep-model" list="ars-models" type="text" spellcheck="false" /></label>
           </div>
           <label>What ARS remembers about you</label>
           <pre id="notes" class="check-out"></pre>

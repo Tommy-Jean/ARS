@@ -101,6 +101,7 @@ async function controls(actions: Control[], signal: AbortSignal): Promise<void> 
       case "keep": a = router.keep(); break;
       case "zoom": a = router.zoom(c.t); break;
       case "back": a = router.back(); break;
+      case "focus": a = router.focus(c.box) ?? router.keep(); break;
       case "page": a = router.page(c.t); break;
     }
     await openBox(a, signal);

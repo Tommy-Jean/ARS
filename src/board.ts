@@ -263,6 +263,7 @@ const fmt = (v: number) => (Math.abs(v) >= 1000 || (Math.abs(v) < 0.01 && v !== 
 
 async function compile(c: DrawCmd): Promise<Prim[]> {
   switch (c.k) {
+    case "screen": // desktop marks never belong on boards
     case "clear":
       return [];
     case "text":

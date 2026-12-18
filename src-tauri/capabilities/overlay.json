@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "overlay",
+  "description": "Click-through annotation layer receives validated local events only",
+  "windows": [
+    "screen-overlay"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

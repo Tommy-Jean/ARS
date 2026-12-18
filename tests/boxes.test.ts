@@ -69,3 +69,13 @@ describe("BoxRouter keeps what's on screen", () => {
     expect(r.onScreen()).toEqual(["C"]);
   });
 });
+
+it("focuses existing boards without erasing and preserves sparse slot IDs", () => {
+  const r = new BoxRouter(); r.start("Overview"); r.zoom("Detail"); r.zoom("Other");
+  expect(r.focus(1)).toEqual({box:1});
+  expect(r.zoom("other")).toEqual({box:3});
+  r.closed(2);
+  expect(r.slots()).toEqual([{box:1,title:"Overview",active:false},{box:3,title:"Other",active:true}]);
+  expect(r.focus(2)).toBeNull();
+  expect(r.zoom("New")).toEqual({box:2,reset:"New"});
+});

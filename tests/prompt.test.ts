@@ -48,7 +48,7 @@ describe("buildRequest", () => {
 
   it("system prompt teaches the line protocol and the board size", () => {
     const r = buildRequest({ question: "q", history: [], settings, deep: false });
-    for (const s of ["TITLE", "SAY", "DRAW", "PAGE", "ZOOM", "BACK", "NOTE", "\"graph\"", "\"icon\"", "\"math\"", "\"plot\"", "\"bars\"", "\"scene3d\"", "\"svg\"", "KEEP", "1000", "600", "Screen frames", "Never two SAY lines in a row"]) expect(systemText(r)).toContain(s);
+    for (const s of ["TITLE", "SAY", "DRAW", "PAGE", "ZOOM", "BACK", "NOTE", "\"graph\"", "\"icon\"", "\"math\"", "\"plot\"", "\"bars\"", "\"scene3d\"", "\"svg\"", "KEEP", "1000", "600", "Screen frames", "DRAW is optional"]) expect(systemText(r)).toContain(s);
     const ideas = buildRequest({ question: "q", history: [], settings: { ...settings, mode: "ideas" }, deep: false });
     expect(systemText(ideas)).not.toEqual(systemText(r));
   });
@@ -73,4 +73,13 @@ describe("buildRequest", () => {
     expect(r.messages.at(-1)).toEqual({ role: "user", content: "now" });
     expect(systemText(r)).toContain("The user is a nursing student");
   });
+});
+
+it("offers a more capable model at medium effort for interactive visual requests", () => {
+  for (const fastModel of ["claude-sonnet-5-5", "claude-fable-5-2"]) {
+    const r = buildRequest({question:"How does a blimp work?",history:[],settings:{...settings,fastModel},deep:false});
+    expect(r.model).toBe(fastModel);
+    expect(r.output_config).toEqual({effort:"medium"});
+    expect(r).not.toHaveProperty("thinking");
+  }
 });
