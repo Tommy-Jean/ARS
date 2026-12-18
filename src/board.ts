@@ -300,10 +300,8 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
     case "scene3d": {
       const s3 = new Scene3D(c.objects, c.camera, c.spin, c.groups);
       s3.reveal(0);
-      scenes.push({ s3, area: c.area });
-      while (scenes.length > 3) scenes.shift()!.s3.dispose(); // WebGL contexts are limited
-      stage.appendChild(s3.el);
-      placeScenes();
+      // Compile detached. Keep the preliminary sketch visible until this geometry
+      // has actually been constructed successfully.
       return [{ t: "three", s3, area: c.area }];
     }
     case "svg":
@@ -383,7 +381,7 @@ const canvas = $<HTMLCanvasElement>("canvas");
 const ctx = canvas.getContext("2d")!;
 const stage = $("stage");
 
-type Job = { cmd: DrawCmd; dur: number; prims: Promise<Prim[]> };
+type Job = { cmd: DrawCmd; dur: number; prims?: Promise<Prim[]> };
 let done: Prim[][] = [];
 let jobs: Job[] = [];
 let cur: { prims: Prim[]; total: number; t0: number; dur: number; clear: boolean } | null = null;
@@ -562,13 +560,23 @@ async function next(): Promise<void> {
   const j = jobs.shift()!;
   loading = true;
   const started = generation;
-  const prims = await j.prims.catch(() => [] as Prim[]);
-  if (started !== generation) return; // a reset invalidated this asynchronous job
+  const prims = await (j.prims ?? compile(j.cmd)).catch(() => [] as Prim[]);
+  if (started !== generation) {
+    for (const p of prims) if (p.t === "three") p.s3.dispose();
+    return; // a reset invalidated this asynchronous job
+  }
   loading = false;
   if (!prims.length && j.cmd.k !== "clear") recordRenderSkip();
-  if (j.cmd.k === "clear") {
+  if (j.cmd.k === "clear" || (j.cmd.k === "scene3d" && j.cmd.replace && prims.some(p => p.t === "three"))) {
     done = [];
     clearScenes();
+  }
+  for (const p of prims) {
+    if (p.t !== "three") continue;
+    scenes.push({s3:p.s3,area:p.area});
+    while (scenes.length > 3) scenes.shift()!.s3.dispose();
+    stage.appendChild(p.s3.el);
+    placeScenes();
   }
   cur = { prims, total: prims.reduce((a, p) => a + weight(p), 0) || 1, t0: performance.now(), dur: j.dur, clear: j.cmd.k === "clear" };
   kick();
@@ -594,8 +602,9 @@ export function play(cmds: DrawCmd[], ms: number): void {
   if (jobs.length) jobs = jobs.map((j) => ({ ...j, dur: Math.min(j.dur, 120) }));
   if (cur) cur.dur = Math.min(cur.dur, performance.now() - cur.t0 + 150);
   const durs = planBatch(cmds, ms);
-  // Start compiling now (formulas take a moment), draw in order.
-  cmds.forEach((cmd, i) => jobs.push({ cmd, dur: durs[i] ?? durationMs(cmd), prims: compile(cmd) }));
+  // Eagerly compile lightweight jobs; defer WebGL creation to playback so the
+  // previous sketch stays visible and cancelling cannot leak unattached contexts.
+  cmds.forEach((cmd, i) => jobs.push({ cmd, dur: durs[i] ?? durationMs(cmd), prims: cmd.k === "scene3d" ? undefined : compile(cmd) }));
   void next();
 }
 

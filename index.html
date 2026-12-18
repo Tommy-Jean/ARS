@@ -13,7 +13,7 @@
         <div id="menu">
           <button id="type-btn" title="Type a question" aria-label="Type a question">⌨</button>
           <button id="eye" title="Watch my screen" aria-label="Watch my screen" aria-pressed="false">◉</button>
-          <button id="deeper" title="Go deeper (Sonnet thinks it through)" aria-label="Go deeper" disabled>✦</button>
+          <button id="deeper" title="Go deeper (more reasoning)" aria-label="Go deeper" disabled>✦</button>
           <button id="new-topic" title="New topic (forget this conversation, keep notes)" aria-label="New topic">↺</button>
           <button id="settings-btn" title="Settings" aria-label="Settings">⚙</button>
           <button id="close" title="Quit ARS" aria-label="Quit ARS">✕</button>
@@ -29,8 +29,8 @@
         </form>
         <form id="settings" class="bubble settings" hidden>
           <h3>ARS settings</h3>
-          <label>Anthropic API key
-            <input id="api-key" type="password" placeholder="sk-ant-…" autocomplete="off" />
+          <label>OpenAI API key
+            <input id="api-key" type="password" placeholder="sk-…" autocomplete="off" />
           </label>
           <p id="key-status" class="note"></p>
           <button type="button" id="remove-key" hidden>Remove saved key</button>
@@ -43,8 +43,8 @@
           <label>Personality <textarea id="persona" rows="4" maxlength="2000" spellcheck="false"></textarea></label>
           <pre id="check-out" class="check-out" hidden></pre>
           <div class="two">
-            <label>Fast model <input id="fast-model" list="ars-models" type="text" spellcheck="false" /></label>
-            <datalist id="ars-models"><option value="claude-haiku-5-5">Haiku — fastest</option><option value="claude-sonnet-5-5">Sonnet — balanced</option><option value="claude-fable-5-2">Fable — advanced, higher cost</option></datalist>
+            <label>Interactive model <input id="fast-model" list="ars-models" type="text" spellcheck="false" /></label>
+            <datalist id="ars-models"><option value="gpt-6.2-sol">GPT-6.2 Sol</option></datalist>
             <label>Deep model <input id="deep-model" list="ars-models" type="text" spellcheck="false" /></label>
           </div>
           <label>What ARS remembers about you</label>
@@ -53,7 +53,7 @@
           <label>Style
             <select id="mode"><option value="teach">Teach me</option><option value="ideas">Think with me</option></select>
           </label>
-          <p class="note">Your key stays in Windows Credential Manager. Voice and speech recognition run on this PC; only your question (and, while watching, a few screen frames) go to Claude.</p>
+          <p class="note">Your key stays in Windows Credential Manager. Voice and speech recognition run on this PC; OpenAI receives your question, recent conversation and relevant screen context only when needed.</p>
           <div class="actions"><button type="button" id="cancel-settings">Cancel</button><button type="submit" class="primary">Save</button></div>
         </form>
       </div>

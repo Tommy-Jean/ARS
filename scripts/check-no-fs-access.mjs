@@ -37,14 +37,14 @@ if (conf.app?.security?.assetProtocol?.enable) problems.push("assetProtocol is e
 for (const w of conf.app?.windows ?? []) {
   if (w.dragDropEnabled !== false) problems.push(`window "${w.title}" must set dragDropEnabled:false`);
 }
-// The webview itself gets no network access: all Claude calls go through Rust, which holds the key.
+// The webview itself gets no network access: all OpenAI calls go through Rust, which holds the key.
 const csp = conf.app?.security?.csp ?? "";
 const connect = (csp.match(/connect-src([^;]*)/)?.[1] ?? "").replace(/ipc:|http:\/\/ipc\.localhost/g, "");
 if (!csp.includes("connect-src")) problems.push("CSP must set connect-src");
 if (/(\*|file:|https?:|wss?:)/.test(connect)) problems.push("CSP connect-src must not allow any network host (calls go through Rust)");
 
 // Rust may contact exactly one URL, and only from ask.rs.
-const ALLOWED_URL = "https://api.anthropic.com/v1/messages";
+const ALLOWED_URL = "https://api.openai.com/v1/responses";
 for (const f of rust) {
   const src = read(`src-tauri/src/${f}`).split("#[cfg(test)]")[0];
   const code = src.split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
@@ -57,7 +57,7 @@ for (const f of rust) {
 // The key must never be handled by frontend code.
 for (const f of readdirSync("src")) {
   const src = read(`src/${f}`);
-  if (/x-api-key|api\.anthropic\.com|anthropic-dangerous-direct-browser-access/i.test(src)) problems.push(`src/${f} handles the API key or calls the API directly`);
+  if (/x-api-key|api\.anthropic\.com|api\.openai\.com|anthropic-dangerous-direct-browser-access|authorization.{0,30}bearer/i.test(src)) problems.push(`src/${f} handles the API key or calls the API directly`);
   if (/localStorage[^\n]*apiKey|apiKey[^\n]*localStorage/.test(src)) problems.push(`src/${f} stores the API key in web storage`);
 }
 

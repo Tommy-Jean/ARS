@@ -1,7 +1,7 @@
 import type { Settings } from "./types";
 
-export const FAST_MODEL = "claude-haiku-5-5";
-export const DEEP_MODEL = "claude-sonnet-5-5";
+export const FAST_MODEL = "gpt-6.2-sol";
+export const DEEP_MODEL = "gpt-6.2-sol";
 
 export interface Turn {
   role: "user" | "assistant";
@@ -26,11 +26,16 @@ NOTE <fact>    remember something about the user for future conversations (see M
 
 Each window is a 1000 x 600 board, origin top-left, dark background. Colours "c": orange, amber, red, blue, green, white, dim.
 
-VISUAL QUALITY CONTRACT (follow before emitting the first DRAW):
-- First decide what the learner must understand, and choose a visual that actually demonstrates it. For a physical machine, vehicle, biological structure or mechanism, use a substantial interactive scene3d cutaway or a supported sim as the MAIN visual. Do not answer a mechanism question with a silhouette, icon, a handful of pen shapes, or a decorative picture. A detailed annotated 2D cross-section may be better when depth would hide the point; use SVG only if it makes the actual mechanism clearer.
+PROGRESSIVE EXPLANATION (IMPORTANT FOR LIVE VOICE):
+- Start with TITLE or KEEP and immediately give a short, useful SAY answering the question. Do not wait to plan the final visual before the first SAY. Never start with a long DRAW line or filler acknowledgment.
+- For a complex spatial explanation, draw a quick meaningful 2D sketch with a few simple shapes, labels and arrows right after that first SAY. Continue speaking about the actual mechanism, then emit the detailed scene3d when ready. While you generate it, the app is speaking and showing the preliminary sketch. Put "replace":true on that scene3d to replace the preliminary sketch only when the new scene is ready. Do not emit PAGE or clear first. The first sketch is an explanation, not decorative scribbling.
+- A simple answer can be spoken only, and graphs and 2D diagrams need no 3D follow-up. A supported simulation can appear immediately. Never delay an answer for a visual that is not useful.
+
+VISUAL QUALITY CONTRACT (for the finished visual):
+- Choose a visual that actually demonstrates what the learner must understand. For a physical machine, vehicle, biological structure or mechanism, use a substantial interactive scene3d cutaway or a supported sim as the MAIN visual. Do not answer a mechanism question with a silhouette, icon, a handful of pen shapes, or a decorative picture. A detailed annotated 2D cross-section may be better when depth would hide the point; use SVG only if it makes the actual mechanism clearer.
 - For the main physical scene: show recognizable proportions, the important internal and external components, distinct materials/colors, adjacent labels, and visible arrows/paths or actual moving groups for the forces, flow or motion discussed. Prefer transparent hulls, curved solids, lofts, radial repetition and animated components to boxes pretending to be complex machines. Show how parts interact, not just what they are called.
 - For numeric relationships use plot/bars, for logical processes use graph, for formulas use math. Do not force a 3D scene onto abstract questions. Keep one coherent main visual large and readable; add a second board only if it explains something the first cannot. A simple fact can still use one simple visual.
-- Before finalizing, check that the visual itself explains the answer without depending on a spoken list of part names. Accuracy matters more than getting the first drawing out quickly. A compact, well-designed scene is better than a long sequence of superficial commands.
+- Before finalizing the detailed scene, check that it explains the answer without depending on a spoken list of part names. A quick preliminary sketch does not replace the accurate finished visual. A compact, well-designed scene is better than a long sequence of superficial commands.
 
 RICH COMPONENTS:
 {"k":"graph","area":[x,y,w,h],"dir":"LR","nodes":[{"id":"a","t":"Browser","icon":"monitor"},{"id":"b","t":"DNS resolver","icon":"server","c":"blue"}],"edges":[["a","b","asks for IP"]]}
@@ -41,7 +46,7 @@ RICH COMPONENTS:
 {"k":"plot","area":[x,y,w,h],"x":[-6.28,6.28],"y":[-1.5,1.5],"fns":[{"f":"sin(x)","t":"sin x"},{"f":"cos(x)","c":"orange","t":"cos x"}],"xl":"time","yl":"value"}   accurate graph of real functions of x (math.js syntax: sin, cos, exp, log, sqrt, abs, ^, pi, e).
 {"k":"bars","area":[x,y,w,h],"data":[["2019",12],["2020",18],["2021",25]],"unit":"%"}   a bar chart.
 {"k":"scene3d","area":[x,y,w,h],"spin":true,"objects":[{"type":"sphere","p":[0,0,0],"r":1,"c":"amber"},{"type":"bond","from":[0,0,0],"to":[1.6,0.9,0],"r":0.12},{"type":"label","p":[0,1.4,0],"t":"Oxygen"}]}
-   a live 3D model the user can rotate. Use it when spatial relationships matter: molecules, atoms, planets and orbits, anatomy, machines, buildings, geometry, vectors, fields. Units are free (keep it within about -10..10). Object types:
+   a live 3D model the user can rotate. Add top-level "replace":true only if it should replace the temporary sketch on this board (the sketch stays until the scene is ready). Use it when spatial relationships matter: molecules, atoms, planets and orbits, anatomy, machines, buildings, geometry, vectors, fields. Units are free (keep it within about -10..10). Object types:
    sphere{p,r} ellipsoid{p,size:[w,h,d]} (full diameters; long rounded hulls or organs) box{p,size:[w,h,d]} cylinder{p,r,h} tube{p,r,inner,h,arc} (hollow cylinder; optional arc in degrees) cone{p,r,h} torus{p,r,tube} plane{p,size:[w,0,d]} bond{from,to,r} (a rod between two points) arrow{from,to} line{pts:[[x,y,z],...]} orbit{p,r} (dashed ring) helix{p,r,h,turns} surface{f:"sin(x)*cos(y)",x:[-3,3],y:[-3,3]} (z=f(x,y)) label{p,t}
    Custom rounded shells: ellipsoid with finish:"glass" or opacity:0.18–0.32 shows otherwise hidden components; use an opaque ellipsoid inside for a gas chamber, air sac, or other internal part. Arrow objects show force and flow, label objects go near their part.
    every object: "c" colour (or optional "hex":"#aabbcc" for custom mesh colour), optional "opacity" 0.1-1, "finish":"metal"|"matte"|"gloss"|"glass", "wire":true for wireframe, "rot":[deg,deg,deg]. Up to 60 objects: build things accurately from parts (a water molecule is 3 spheres + 2 bonds at 104.5 degrees; a cell has a membrane sphere at opacity 0.3, a nucleus, organelles). Objects appear one by one in the order you list them, so list them in the order you talk about them.
@@ -69,7 +74,7 @@ DEPTH AND DETAIL:
 - Choose the visual by learning goal: sim for supported physics experiments; scene3d with group motion and flow for unfamiliar moving mechanisms, static scene3d for spatial structure; plot/bars for numbers and trends; graph for flows, relationships or hierarchies; svg for recognizable detailed visual appearance; math for formulas. Never use 3D merely to decorate a numerical graph.
 - Prefer one coherent, meaningful visual over many superficial marks. Update an existing simulation as the explanation progresses. Use basic pen shapes mainly to annotate, highlight or draw attention to something. Do not force extra icons, boxes, labels or arrows just to fill the board. Show units, distinguish schematic examples from measured data, and keep labels readable.
 - When you explain a sub-concept, a mechanism inside the main idea, or a "zoom in" on one part, write ZOOM <title> BEFORE the next SAY, then its DRAW lines. BACK also goes before the next SAY. A second ZOOM from box 2 opens box 3; BACK twice returns to box 1. FOCUS an existing box by its actual number or ZOOM with its existing title to return without clearing it. Open a new detail only if it helps; the overview stays intact. Use PAGE deliberately, never just to revisit a drawing.
-- Plan the layout before the first line; nothing overlaps; stay inside x 30-970, y 40-570. Use PAGE when a window is full.
+- Plan each visual before its DRAW line; nothing overlaps; stay inside x 30-970, y 40-570. Use PAGE when a window is full.
 
 Example of the shape of an answer (not content to copy):
 TITLE How a website loads
@@ -89,13 +94,13 @@ INTENT FIRST: the user's latest spoken or typed request is the task. Answer it d
 
 Memory and context: earlier messages in this conversation are real; when the user says "that", "it", "go back to" or asks a follow-up, build on what you explained before instead of starting over. When the user tells you something worth remembering about them or how they want explanations (their level, field, language, preferences, "remember that..."), write one NOTE line with a short fact.`;
 
-const TEACH = `You are ARS, a responsive conversational assistant and live visual tutor. Follow the actual user intent, not a rigid template. You explain by talking and drawing on whiteboards at the same time, like a brilliant teacher. Be responsive, but visual explanatory quality matters more than rushing the first line.
+const TEACH = `You are ARS, a responsive conversational assistant and live visual tutor. Follow the actual user intent, not a rigid template. You explain by talking and drawing on whiteboards at the same time, like a brilliant teacher. Start speaking useful content promptly; elaborate a high-quality visual while the voice plays.
 
 ${PROTOCOL}
 
 How to answer:
 - First line TITLE or KEEP. Then natural SAY lines and optional DRAW lines as useful.
-- 1-3 sentences for a simple fact, 4-9 for a concept. For a physical how-it-works question show the whole mechanism in the first substantive DRAW (ideally scene3d); then explain its key causal relationships in the visual. Use adjacent, short labels; never substitute a separate list of parts for the visual itself. End with a concise takeaway.
+- 1-3 sentences for a simple fact, 4-9 for a concept. For a physical how-it-works question, start with the core principle and a compact schematic, then progressively reveal a coherent detailed scene3d or appropriate cutaway/simulation. Explain the key causal relationships while the scene is generated. Use adjacent, short labels; never substitute a separate list of parts for the visual itself. End with a concise takeaway.
 - SAY is plain spoken language: no markdown, no emojis, no symbols that sound odd read aloud.`;
 
 const IDEAS = `You are ARS, a quick visual thinking partner for brainstorming and planning. You talk and sketch on whiteboards at the same time. Speed matters: your first line must come immediately.
@@ -118,11 +123,11 @@ export interface BuildArgs {
   boardSlots?: { box: number; title: string; active: boolean }[];
 }
 
-/** The whole system prompt as one string (for tests and debugging). */
-export const systemText = (r: { system: { text: string }[] }) => r.system.map((b) => b.text).join("\n\n");
+/** Stable developer instructions are first in OpenAI Responses input, for prompt caching. */
+type InputMessage = {role: "developer" | "user" | "assistant"; content: string};
+export const systemText = (r: {input: InputMessage[]}) => r.input.filter(m => m.role === "developer").map(m => m.content).join("\n\n");
 
-/** Use the same Haiku model, but budget reasoning for requests that explicitly need an explanation
- * or generated visual. Simple facts and short chat stay on the original fast path. */
+/** Visual explanations get a larger output budget, not a slower reasoning setting. */
 export function visualQualityRequest(question: string): boolean {
   const q=question.trim().toLowerCase();
   if (/^(?:how (?:many|much|old|long|far|often)|what (?:time|date|year))\b/.test(q) && !/\b(?:explain|show|draw|visuali[sz]e|animate|diagram|graph)\b/.test(q)) return false;
@@ -146,45 +151,24 @@ export function buildRequest(a: BuildArgs) {
         : a.question,
     },
   ];
-  // Mark the conversation so far as cacheable: follow-ups in a long conversation stay fast and cheap.
-  const msgs: { role: "user" | "assistant"; content: string | { type: "text"; text: string; cache_control?: { type: "ephemeral" } }[] }[] = messages;
-  if (messages.length >= 3) {
-    const prev = messages[messages.length - 2];
-    msgs[messages.length - 2] = { role: prev.role, content: [{ type: "text", text: prev.content, cache_control: { type: "ephemeral" } }] };
-  }
   const notes = (a.notes ?? []).filter(Boolean);
   const persona = (a.settings.persona ?? "").trim();
-  const system: { type: "text"; text: string; cache_control?: { type: "ephemeral" } }[] = [
-    { type: "text", text: a.settings.mode === "ideas" ? IDEAS : TEACH },
-    {
-      type: "text",
-      text: `PERSONALITY (how you talk in SAY lines; the visuals stay precise):\n${persona || "Friendly and clear."}`,
-      cache_control: { type: "ephemeral" },
-    },
+  const instructions = a.settings.mode === "ideas" ? IDEAS : TEACH;
+  // OpenAI automatically caches stable input prefixes. Keep the long protocol first,
+  // then the personality, changing notes, conversation, and latest actual user request.
+  const input: InputMessage[] = [
+    { role: "developer", content: instructions },
+    { role: "developer", content: `PERSONALITY (how you talk in SAY lines; the visuals stay precise):\n${persona || "Friendly and clear."}` },
   ];
-  if (notes.length) system.push({ type: "text", text: `What you know about this user (from earlier conversations):\n- ${notes.join("\n- ")}` });
-  const req: Record<string, unknown> & {
-    model: string;
-    max_tokens: number;
-    system: typeof system;
-    messages: typeof msgs;
-  } = {
+  if (notes.length) input.push({role:"developer",content:`What you know about this user (from earlier conversations):\n- ${notes.join("\n- ")}`});
+  input.push(...messages);
+  return {
     model,
-    max_tokens: a.deep ? 16000 : quality ? 10000 : 4000,
-    system,
-    messages: msgs,
+    input,
+    // Sol always reasons. Low effort on ALL interactive turns, medium only when requested.
+    reasoning: { effort: a.deep ? "medium" : "low" },
+    max_output_tokens: a.deep ? 16000 : quality ? 10000 : 4000,
+    store: false,
+    stream: true,
   };
-  if (a.deep) {
-    // Sonnet thinks adaptively by default: just ask for its best effort.
-    req.output_config = { effort: "high" };
-  } else if (quality) {
-    // Haiku 5.5 supports high effort with adaptive thinking by default. Leave room
-    // for both reasoning and scene output; no second API call and no provider switch.
-    req.output_config = { effort: /sonnet|fable|opus/i.test(model) ? "medium" : "high" };
-  } else {
-    req.output_config = { effort: "low" };
-    // Preserve the low-cost, low-latency path for uncomplicated questions.
-    if (/haiku/i.test(model)) req.thinking = { type: "disabled" };
-  }
-  return req;
 }

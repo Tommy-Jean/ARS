@@ -50,8 +50,9 @@ describe("runAnswer", () => {
       ])
     });
     expect(res.firstMs).toBe(100);
-    expect(res.visual.firstDrawMs).toBe(200);
-    expect(res.visual.firstRichMs).toBe(300);
+    expect(res.firstSayMs).toBe(200);
+    expect(res.visual.firstDrawMs).toBe(300);
+    expect(res.visual.firstRichMs).toBe(400);
     expect(res.visual.kinds).toEqual({scene3d:1,text:1});
     expect(res.visual.sceneParts).toBe(1);
     expect(res.visual.droppedSceneParts).toBe(1);
@@ -74,4 +75,22 @@ describe("runAnswer", () => {
     })).rejects.toThrow("cut off");
     expect(cmds).toEqual([{ k: "say", t: "one" }]);
   });
+});
+
+it("delivers initial explanation and sketch while the rich scene is still streaming", async () => {
+  const commands: Cmd[] = [];
+  let finishScene!: () => void;
+  const gate = new Promise<void>(resolve => { finishScene = resolve; });
+  const stream: StreamFn = async (_body, _frames, on) => {
+    on({ t:"text",s:'TITLE Blimp\nSAY Helium displaces heavier air.\nDRAW {"k":"arrow","p":[200,300,200,100]}\n' });
+    await gate;
+    on({ t:"text",s:'SAY Here is the detailed cutaway.\nDRAW {"k":"scene3d","replace":true,"area":[30,30,940,540],"objects":[{"type":"ellipsoid","size":[8,3,3]}]}\n' });
+    on({t:"done"});
+  };
+  const task = runAnswer({body:{},frames:false,stream,onCmd:c=>commands.push(c)});
+  expect(commands.map(c=>c.k)).toEqual(["title","say","arrow"]);
+  finishScene();
+  const result=await task;
+  expect(commands.at(-1)).toMatchObject({k:"scene3d",replace:true});
+  expect(result.spoken).toHaveLength(2);
 });

@@ -36,7 +36,7 @@ export type Cmd =
   | SimulationCmd
   | { k: "title"; t: string }
   | { k: "keep" }
-  | { k: "scene3d"; area: Area; objects: Obj3[]; groups?: Group3[]; camera?: V3; spin: boolean }
+  | { k: "scene3d"; area: Area; objects: Obj3[]; groups?: Group3[]; camera?: V3; spin: boolean; replace?: true }
   | { k: "svg"; area: Area; svg: string }
   | { k: "say"; t: string }
   | { k: "page"; t: string }
@@ -335,5 +335,5 @@ function parseScene3d(o: Record<string, unknown>): Cmd | null {
   }
   if (!area || !objects.length) return null;
   const camera = v3(o.camera);
-  return { k: "scene3d", area, objects, ...(camera ? { camera } : {}), ...(groups.length ? { groups } : {}), spin: o.spin !== false };
+  return { k: "scene3d", area, objects, ...(camera ? { camera } : {}), ...(groups.length ? { groups } : {}), spin: o.spin !== false, ...(o.replace === true ? { replace: true as const } : {}) };
 }

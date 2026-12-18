@@ -40,3 +40,9 @@ describe("3D, illustrations and keeping the boards", () => {
     expect(parseLine("KEEP adding detail")).toEqual({ k: "keep" });
   });
 });
+
+it("supports an explicit replacement only on a valid 3D scene", () => {
+  const c = parseLine('DRAW {"k":"scene3d","replace":true,"area":[30,30,940,540],"objects":[{"type":"ellipsoid","size":[8,3,3]}]}');
+  expect(c).toMatchObject({k:"scene3d",replace:true});
+  expect(parseLine('DRAW {"k":"scene3d","replace":true,"area":[30,30,940,540],"objects":[]}')).toBeNull();
+});

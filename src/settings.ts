@@ -22,12 +22,11 @@ function readRaw(store: StorageLike): Record<string, unknown> {
 
 export function loadSettings(store: StorageLike = localStorage): Settings {
   const s = readRaw(store);
-  const str = (v: unknown, d: string) => (typeof v === "string" && v.trim() ? v.trim() : d);
+  // Older ARS versions persisted Claude IDs. Never send those to OpenAI.
+  const model = (v: unknown, d: string) => typeof v === "string" && /^gpt-[a-z0-9.-]+$/i.test(v.trim()) ? v.trim() : d;
   return {
-    // The old single "model" setting is deliberately not carried over: answers now
-    // start on the fast model, and the deep model is a button away.
-    fastModel: str(s.fastModel, FAST_MODEL),
-    deepModel: str(s.deepModel, DEEP_MODEL),
+    fastModel: model(s.fastModel, FAST_MODEL),
+    deepModel: model(s.deepModel, DEEP_MODEL),
     rate: typeof s.rate === "number" && s.rate > 0 ? s.rate : 1,
     mode: s.mode === "ideas" ? "ideas" : "teach",
     voice: VOICE_IDS.includes(s.voice as string) ? (s.voice as string) : "bm_george",
@@ -41,23 +40,11 @@ export function saveSettings(s: Settings, store: StorageLike = localStorage): vo
   store.setItem(KEY, JSON.stringify({ fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode, voice: s.voice, wake: s.wake, persona: s.persona }));
 }
 
-/**
- * v0 kept the API key in local storage. If one is there, hand it to the secure
- * store and only then remove it. If saving fails, the old key is left untouched.
- * Returns true when a key was moved.
- */
-export async function migrateLegacyKey(
-  store: StorageLike,
-  setKey: (key: string) => Promise<void>,
-): Promise<boolean> {
+/** Remove a v0 plaintext credential; never migrate an Anthropic key to OpenAI.
+ * The old native Credential Manager entry is left intact for rollback. */
+export function discardLegacyKey(store: StorageLike): boolean {
   const raw = readRaw(store);
-  const legacy = typeof raw.apiKey === "string" ? raw.apiKey.trim() : "";
-  if (!legacy) return false;
-  try {
-    await setKey(legacy);
-  } catch {
-    return false;
-  }
+  if (!Object.prototype.hasOwnProperty.call(raw, "apiKey")) return false;
   delete raw.apiKey;
   store.setItem(KEY, JSON.stringify(raw));
   return true;

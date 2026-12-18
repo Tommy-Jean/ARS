@@ -1,4 +1,4 @@
-//! Server-sent events from the Messages API, parsed incrementally.
+//! Server-sent events from the OpenAI Responses API, parsed incrementally.
 //! Pure code: no network, so it is unit-tested on any OS.
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,16 +53,20 @@ pub fn interpret(ev: &SseEvent) -> Delta {
         return Delta::Other;
     };
     match v["type"].as_str().unwrap_or(ev.event.as_str()) {
-        "content_block_delta" => match v["delta"]["type"].as_str() {
-            Some("text_delta") => Delta::Text(v["delta"]["text"].as_str().unwrap_or("").to_string()),
-            Some("thinking_delta") | Some("signature_delta") => Delta::Thinking,
-            _ => Delta::Other,
-        },
-        "content_block_start" if v["content_block"]["type"] == "thinking" => Delta::Thinking,
-        "message_stop" => Delta::Stop,
-        "error" => Delta::Error(
-            v["error"]["message"].as_str().unwrap_or("The Claude API stream failed.").to_string(),
-        ),
+        "response.output_text.delta" => Delta::Text(v["delta"].as_str().unwrap_or("").to_string()),
+        "response.output_item.added" if v["item"]["type"] == "reasoning" => Delta::Thinking,
+        "response.reasoning_summary_text.delta" => Delta::Thinking,
+        // A text part ending is NOT completion of the response.
+        "response.completed" => Delta::Stop,
+        "response.incomplete" => {
+            let reason = v["response"]["incomplete_details"]["reason"].as_str();
+            Delta::Error(match reason {
+                Some("max_output_tokens") => "The answer reached its output limit. Ask a follow-up to continue.",
+                _ => "The answer was incomplete. Please try again.",
+            }.into())
+        }
+        "response.failed" | "error" => Delta::Error("The response failed. Check your API project and try again.".into()),
+        "response.refusal.delta" => Delta::Error("The model declined this request.".into()),
         _ => Delta::Other,
     }
 }
@@ -72,10 +76,8 @@ mod tests {
     use super::*;
 
     fn text_ev(t: &str) -> String {
-        format!(
-            "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":{}}}}}\n\n",
-            serde_json::to_string(t).unwrap()
-        )
+        format!("event: response.output_text.delta\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":{}}}\n\n",
+            serde_json::to_string(t).unwrap())
     }
 
     #[test]
@@ -104,20 +106,21 @@ mod tests {
 
     #[test]
     fn handles_crlf_line_endings() {
-        let raw = "event: message_stop\r\ndata: {\"type\":\"message_stop\"}\r\n\r\n";
+        let raw = "event: response.completed\r\ndata: {\"type\":\"response.completed\"}\r\n\r\n";
         let got = SseParser::default().push(raw.as_bytes());
         assert_eq!(interpret(&got[0]), Delta::Stop);
     }
 
     #[test]
-    fn recognises_thinking_errors_and_noise() {
-        let think = SseEvent { event: "content_block_delta".into(), data: r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hm"}}"#.into() };
-        assert_eq!(interpret(&think), Delta::Thinking);
-        let err = SseEvent { event: "error".into(), data: r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#.into() };
-        assert_eq!(interpret(&err), Delta::Error("Overloaded".into()));
-        let ping = SseEvent { event: "ping".into(), data: r#"{"type":"ping"}"#.into() };
-        assert_eq!(interpret(&ping), Delta::Other);
-        let junk = SseEvent { event: "x".into(), data: "not json".into() };
-        assert_eq!(interpret(&junk), Delta::Other);
+    fn recognises_thinking_and_terminal_events_without_leaking_raw_error() {
+        let ev = |event: &str, data: &str| SseEvent { event: event.into(), data: data.into() };
+        assert_eq!(interpret(&ev("response.output_item.added", r#"{"type":"response.output_item.added","item":{"type":"reasoning"}}"#)), Delta::Thinking);
+        assert_eq!(interpret(&ev("response.output_text.done", r#"{"type":"response.output_text.done"}"#)), Delta::Other);
+        assert_eq!(interpret(&ev("response.completed", r#"{"type":"response.completed"}"#)), Delta::Stop);
+        assert!(matches!(interpret(&ev("response.incomplete", r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#)), Delta::Error(_)));
+        let err = interpret(&ev("error", r#"{"type":"error","message":"raw key sk-SECRET"}"#));
+        assert!(matches!(err, Delta::Error(ref m) if !m.contains("SECRET")));
+        assert_eq!(interpret(&ev("ping", r#"{"type":"ping"}"#)), Delta::Other);
+        assert_eq!(interpret(&ev("x", "not json")), Delta::Other);
     }
 }

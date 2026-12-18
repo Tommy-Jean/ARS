@@ -194,7 +194,7 @@ enum AskEvent {
     Done,
 }
 
-/// Stream an answer from Claude using the stored key. With `frames`, the recent screen
+/// Stream an answer from OpenAI using the stored key. With `frames`, the recent screen
 /// frames are attached to the question here in Rust; they never pass through the webview.
 #[tauri::command]
 async fn ask_stream(
@@ -210,7 +210,7 @@ async fn ask_stream(
     let key = store
         .inner()
         .get()?
-        .ok_or_else(|| "Add your Anthropic API key in Settings first.".to_string())?;
+        .ok_or_else(|| "Add your OpenAI API key in Settings first.".to_string())?;
     w.annotation_allowed.store(false, Ordering::SeqCst);
     if frames && w.on.load(Ordering::SeqCst) {
         let picked = w.ring.lock().map_err(|_| "watch buffer unavailable")?.select(w.now_ms());

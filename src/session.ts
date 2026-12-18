@@ -37,6 +37,7 @@ export interface Answer {
   raw: string;
   spoken: string[];
   firstMs: number | null;
+  firstSayMs: number | null;
   visual: VisualAudit;
 }
 
@@ -45,7 +46,7 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
   const now = a.now ?? (() => performance.now());
   const t0 = now();
   const split = new LineSplitter();
-  const res: Answer = { raw: "", spoken: [], firstMs: null, visual: { firstDrawMs:null, firstRichMs:null, totalMs:0, kinds:{}, rejectedDraws:0, rejectedLines:0, sceneParts:0, droppedSceneParts:0 } };
+  const res: Answer = { raw: "", spoken: [], firstMs: null, firstSayMs: null, visual: { firstDrawMs:null, firstRichMs:null, totalMs:0, kinds:{}, rejectedDraws:0, rejectedLines:0, sceneParts:0, droppedSceneParts:0 } };
   let got = 0;
   const handle = (lines: string[]) => {
     for (const line of lines) {
@@ -58,7 +59,10 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
       if (res.firstMs === null) res.firstMs = Math.round(now() - t0);
       got++;
       res.raw += line + "\n";
-      if (cmd.k === "say") res.spoken.push(cmd.t);
+      if (cmd.k === "say") {
+        if (res.firstSayMs === null) res.firstSayMs = Math.round(now() - t0);
+        res.spoken.push(cmd.t);
+      }
       if (isDraw(cmd) && cmd.k !== "clear") {
         const audit=res.visual; audit.kinds[cmd.k]=(audit.kinds[cmd.k]??0)+1;
         if (audit.firstDrawMs===null) audit.firstDrawMs=Math.round(now()-t0);
@@ -91,17 +95,18 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
 }
 
 /** These are command-receipt timings, not GPU render or speech completion times. */
-export function answerDiagnostics(answer: Answer, model: string, effort: string): string {
+export function answerDiagnostics(answer: Answer, model: string, effort: string, firstPlaybackMs: number | null = null, playbackKind?: "audio" | "captions"): string {
   const a=answer.visual;
   const sec=(n:number|null)=>n===null?"not received":(n/1000).toFixed(1)+"s";
   const counts=Object.entries(a.kinds).map(([k,v])=>k+" ×"+v).join(", ")||"none";
   return [
     "Model: "+model+" · "+effort+" effort",
-    "First line: "+sec(answer.firstMs)+"  |  First DRAW: "+sec(a.firstDrawMs),
+    "First line: "+sec(answer.firstMs)+"  |  First SAY: "+sec(answer.firstSayMs),
+    "First voice/caption playback: "+(firstPlaybackMs === null ? "not started at stream completion" : sec(firstPlaybackMs) + (playbackKind ? " ("+playbackKind+")" : ""))+"  |  First DRAW: "+sec(a.firstDrawMs),
     "First rich visual: "+sec(a.firstRichMs)+"  |  Full response: "+sec(a.totalMs),
     "Accepted draw commands: "+counts,
     "3D object definitions: "+a.sceneParts+"  |  Dropped 3D definitions: "+a.droppedSceneParts,
     "Rejected DRAW lines: "+a.rejectedDraws+"  |  All rejected lines: "+a.rejectedLines,
-    "Times measure model output received, not drawing or speech completion."
+    "Command times measure receipt; playback measures the first actual presentation, not completion."
   ].join("\n");
 }
