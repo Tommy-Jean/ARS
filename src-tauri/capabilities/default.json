@@ -1,7 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window permissions",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "description": "Orb and explanation-box windows: core defaults, dragging the frameless windows, and hiding a box from its own close button",
+  "windows": [
+    "main",
+    "board",
+    "board-2",
+    "board-3"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-hide"
+  ]
 }

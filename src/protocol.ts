@@ -1,0 +1,278 @@
+// The line protocol the model streams. One command per line:
+//   TITLE <text>      SAY <sentence>      DRAW <json>      PAGE <title>
+// Everything is treated as untrusted: drawings are clamped and whitelisted, and
+// rendered on a canvas (no HTML or SVG from the model ever reaches the page).
+
+export const BOARD_W = 1000;
+export const BOARD_H = 600;
+export const COLORS = ["orange", "amber", "red", "blue", "green", "white", "dim"] as const;
+export type Color = (typeof COLORS)[number];
+export type Pt = [number, number];
+
+type Dash = { dash?: true };
+export type Area = [number, number, number, number];
+export type GraphNode = { id: string; t: string; c: Color; icon?: string };
+export type GraphEdge = { from: string; to: string; t?: string };
+export type V3 = [number, number, number];
+export type Obj3 = {
+  type: "sphere" | "box" | "cylinder" | "cone" | "torus" | "bond" | "arrow" | "line" | "orbit" | "helix" | "surface" | "label" | "plane";
+  c: Color;
+  p?: V3; r?: number; h?: number; size?: V3; tube?: number; from?: V3; to?: V3; pts?: V3[]; turns?: number;
+  f?: string; x?: [number, number]; y?: [number, number]; t?: string; opacity?: number; wire?: boolean; rot?: V3;
+};
+export type Cmd =
+  | { k: "title"; t: string }
+  | { k: "keep" }
+  | { k: "scene3d"; area: Area; objects: Obj3[]; camera?: V3; spin: boolean }
+  | { k: "svg"; area: Area; svg: string }
+  | { k: "say"; t: string }
+  | { k: "page"; t: string }
+  | { k: "zoom"; t: string }
+  | { k: "back" }
+  | { k: "note"; t: string }
+  | { k: "graph"; area: Area; dir: "LR" | "TB"; nodes: GraphNode[]; edges: GraphEdge[] }
+  | { k: "icon"; n: string; p: Pt; s: number; c: Color; t?: string }
+  | { k: "math"; tex: string; p: Pt; s: number; c: Color }
+  | { k: "plot"; area: Area; x: [number, number]; y: [number, number]; fns: { f: string; c: Color; t: string }[]; xl: string; yl: string }
+  | { k: "bars"; area: Area; data: [string, number][]; c: Color; unit: string }
+  | ({ k: "line" | "arrow"; p: [number, number, number, number]; c: Color; w: number } & Dash)
+  | ({ k: "rect"; p: [number, number, number, number]; c: Color; w: number; fill?: true } & Dash)
+  | ({ k: "box"; p: [number, number, number, number]; t: string; c: Color; w: number; s: number; fill?: true } & Dash)
+  | ({ k: "circle"; p: [number, number, number]; c: Color; w: number; fill?: true } & Dash)
+  | ({ k: "curve"; p: [number, number, number, number, number, number]; c: Color; w: number; head?: true } & Dash)
+  | { k: "path"; d: Pt[]; c: Color; w: number }
+  | { k: "text"; p: Pt; t: string; c: Color; s: number }
+  | { k: "clear" };
+
+/** Commands that are not drawn but steer the session. */
+export type SceneCmd = Extract<Cmd, { k: "page" } | { k: "zoom" } | { k: "back" }>;
+export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "keep" } | { k: "say" } | { k: "note" } | SceneCmd>;
+
+export const isScene = (c: Cmd): c is SceneCmd => c.k === "page" || c.k === "zoom" || c.k === "back";
+
+/** Collects streamed text and hands back complete lines only. */
+export class LineSplitter {
+  private buf = "";
+  push(chunk: string): string[] {
+    this.buf += chunk;
+    const parts = this.buf.split("\n");
+    this.buf = parts.pop() ?? "";
+    return parts.map((l) => l.replace(/\r$/, "")).filter((l) => l.trim() !== "");
+  }
+  flush(): string[] {
+    const rest = this.buf.trim();
+    this.buf = "";
+    return rest ? [rest] : [];
+  }
+}
+
+const num = (v: unknown, lo: number, hi: number, dflt = 0): number => {
+  const n = typeof v === "number" && Number.isFinite(v) ? v : dflt;
+  return Math.round(Math.min(hi, Math.max(lo, n)) * 10) / 10;
+};
+const X = (v: unknown) => num(v, -50, BOARD_W + 50);
+const Y = (v: unknown) => num(v, -50, BOARD_H + 50);
+const color = (v: unknown, dflt: Color): Color => (COLORS.includes(v as Color) ? (v as Color) : dflt);
+const width = (v: unknown) => num(v, 1, 12, 3);
+const clean = (s: unknown, max: number) =>
+  typeof s === "string" ? s.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "";
+
+export function parseLine(line: string): Cmd | null {
+  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|BACK|NOTE|KEEP)\b\s*:?\s*(.*)$/i.exec(line);
+  if (!m) return null;
+  const kind = m[1].toUpperCase();
+  const rest = m[2].trim();
+  if (kind === "TITLE") return rest ? { k: "title", t: clean(rest, 120) } : null;
+  if (kind === "PAGE") return { k: "page", t: clean(rest, 120) };
+  if (kind === "ZOOM") return { k: "zoom", t: clean(rest, 120) };
+  if (kind === "BACK") return { k: "back" };
+  if (kind === "KEEP") return { k: "keep" };
+  if (kind === "NOTE") return rest ? { k: "note", t: clean(rest, 200) } : null;
+  if (kind === "SAY") return rest ? { k: "say", t: clean(rest, 600) } : null;
+
+  let o: Record<string, unknown>;
+  try {
+    const v = JSON.parse(rest);
+    if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+    o = v as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const p = Array.isArray(o.p) ? (o.p as unknown[]) : [];
+  const fill = o.fill === true ? { fill: true as const } : {};
+  const dash = o.dash === true ? { dash: true as const } : {};
+  switch (o.k) {
+    case "line":
+    case "arrow":
+      if (p.length < 4) return null;
+      return { k: o.k, p: [X(p[0]), Y(p[1]), X(p[2]), Y(p[3])], c: color(o.c, "orange"), w: width(o.w), ...dash };
+    case "rect":
+      if (p.length < 4) return null;
+      return { k: "rect", p: [X(p[0]), Y(p[1]), num(p[2], 0, BOARD_W), num(p[3], 0, BOARD_H)], c: color(o.c, "blue"), w: width(o.w), ...fill, ...dash };
+    case "box":
+      if (p.length < 4) return null;
+      return {
+        k: "box", p: [X(p[0]), Y(p[1]), num(p[2], 0, BOARD_W), num(p[3], 0, BOARD_H)], t: clean(o.t, 80),
+        c: color(o.c, "orange"), w: width(o.w), s: num(o.s, 12, 48, 22), ...fill, ...dash,
+      };
+    case "circle":
+      if (p.length < 3) return null;
+      return { k: "circle", p: [X(p[0]), Y(p[1]), num(p[2], 1, BOARD_H)], c: color(o.c, "amber"), w: width(o.w), ...fill, ...dash };
+    case "curve":
+      if (p.length < 6) return null;
+      return {
+        k: "curve", p: [X(p[0]), Y(p[1]), X(p[2]), Y(p[3]), X(p[4]), Y(p[5])], c: color(o.c, "orange"), w: width(o.w),
+        ...(o.head === true ? { head: true as const } : {}), ...dash,
+      };
+    case "page":
+      return { k: "page", t: clean(o.t, 120) } as Cmd;
+    case "graph":
+      return parseGraph(o);
+    case "scene3d":
+      return parseScene3d(o);
+    case "svg": {
+      const area = parseArea(o.area);
+      const svg = typeof o.svg === "string" ? o.svg.trim() : "";
+      if (!area || !/^<svg[\s>]/i.test(svg) || svg.length > 20000) return null;
+      return { k: "svg", area, svg };
+    }
+    case "icon": {
+      const n = typeof o.n === "string" ? o.n.trim().toLowerCase() : "";
+      if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(n) || n.length > 40 || p.length < 2) return null;
+      const t = clean(o.t, 40);
+      return { k: "icon", n, p: [X(p[0]), Y(p[1])], s: num(o.s, 24, 160, 64), c: color(o.c, "orange"), ...(t ? { t } : {}) };
+    }
+    case "math": {
+      const tex = typeof o.tex === "string" ? o.tex.trim().slice(0, 240) : "";
+      if (!tex || p.length < 2) return null;
+      return { k: "math", tex, p: [X(p[0]), Y(p[1])], s: num(o.s, 16, 72, 34), c: color(o.c, "white") };
+    }
+    case "plot": {
+      const area = parseArea(o.area);
+      const xr = range(o.x);
+      const yr = range(o.y);
+      const fns = (Array.isArray(o.fns) ? (o.fns as unknown[]) : [])
+        .filter((f): f is Record<string, unknown> => !!f && typeof f === "object")
+        .map((f) => ({ f: typeof f.f === "string" ? f.f.slice(0, 100) : "", c: color(f.c, "blue"), t: clean(f.t, 30) }))
+        .filter((f) => f.f.trim())
+        .slice(0, 4);
+      if (!area || !xr || !yr || !fns.length) return null;
+      return { k: "plot", area, x: xr, y: yr, fns, xl: clean(o.xl, 30), yl: clean(o.yl, 30) };
+    }
+    case "bars": {
+      const area = parseArea(o.area);
+      const data = (Array.isArray(o.data) ? (o.data as unknown[]) : [])
+        .filter((d): d is [unknown, unknown] => Array.isArray(d) && d.length >= 2 && typeof d[1] === "number" && Number.isFinite(d[1]))
+        .map((d) => [clean(d[0], 24), d[1] as number] as [string, number])
+        .slice(0, 12);
+      if (!area || !data.length) return null;
+      return { k: "bars", area, data, c: color(o.c, "orange"), unit: clean(o.unit, 12) };
+    }
+    case "path": {
+      const d = (Array.isArray(o.d) ? (o.d as unknown[]) : [])
+        .filter((q): q is unknown[] => Array.isArray(q) && q.length >= 2)
+        .slice(0, 300)
+        .map((q) => [X(q[0]), Y(q[1])] as Pt);
+      return d.length >= 2 ? { k: "path", d, c: color(o.c, "orange"), w: width(o.w) } : null;
+    }
+    case "text": {
+      const t = clean(o.t, 80);
+      if (!t || p.length < 2) return null;
+      return { k: "text", p: [X(p[0]), Y(p[1])], t, c: color(o.c, "white"), s: num(o.s, 12, 64, 24) };
+    }
+    case "clear":
+      return { k: "clear" };
+    default:
+      return null;
+  }
+}
+
+function parseArea(v: unknown): Area | null {
+  if (!Array.isArray(v) || v.length < 4) return null;
+  const a: Area = [X(v[0]), Y(v[1]), num(v[2], 0, BOARD_W), num(v[3], 0, BOARD_H)];
+  return a[2] >= 40 && a[3] >= 40 ? a : null;
+}
+
+function range(v: unknown): [number, number] | null {
+  if (!Array.isArray(v) || v.length < 2) return null;
+  const [a, b] = v;
+  if (typeof a !== "number" || typeof b !== "number" || !Number.isFinite(a) || !Number.isFinite(b) || b <= a) return null;
+  return [a, b];
+}
+
+function parseGraph(o: Record<string, unknown>): Cmd | null {
+  const area = parseArea(o.area);
+  const nodes: GraphNode[] = [];
+  const seen = new Set<string>();
+  for (const n of Array.isArray(o.nodes) ? (o.nodes as unknown[]) : []) {
+    if (!n || typeof n !== "object") continue;
+    const r = n as Record<string, unknown>;
+    const id = clean(r.id, 24);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const icon = typeof r.icon === "string" && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(r.icon) ? r.icon : undefined;
+    nodes.push({ id, t: clean(r.t, 40) || id, c: color(r.c, "orange"), ...(icon ? { icon } : {}) });
+    if (nodes.length === 14) break;
+  }
+  const edges: GraphEdge[] = [];
+  for (const e of Array.isArray(o.edges) ? (o.edges as unknown[]) : []) {
+    if (!Array.isArray(e) || e.length < 2) continue;
+    const from = clean(e[0], 24);
+    const to = clean(e[1], 24);
+    if (!seen.has(from) || !seen.has(to)) continue;
+    const t = clean(e[2], 40);
+    edges.push({ from, to, ...(t ? { t } : {}) });
+    if (edges.length === 24) break;
+  }
+  if (!area || !nodes.length) return null;
+  return { k: "graph", area, dir: o.dir === "TB" ? "TB" : "LR", nodes, edges };
+}
+
+const TYPES3 = new Set(["sphere", "box", "cylinder", "cone", "torus", "bond", "arrow", "line", "orbit", "helix", "surface", "label", "plane"]);
+const c3 = (v: unknown) => num(v, -50, 50, 0);
+const v3 = (v: unknown): V3 | undefined => (Array.isArray(v) && v.length >= 3 ? [c3(v[0]), c3(v[1]), c3(v[2])] : undefined);
+
+function parseScene3d(o: Record<string, unknown>): Cmd | null {
+  const area = parseArea(o.area);
+  const objects: Obj3[] = [];
+  for (const raw of Array.isArray(o.objects) ? (o.objects as unknown[]) : []) {
+    if (!raw || typeof raw !== "object") continue;
+    const r = raw as Record<string, unknown>;
+    if (typeof r.type !== "string" || !TYPES3.has(r.type)) continue;
+    const ob: Obj3 = { type: r.type as Obj3["type"], c: color(r.c, "orange") };
+    const p = v3(r.p);
+    if (p) ob.p = p;
+    if (typeof r.r === "number") ob.r = num(r.r, 0.01, 30);
+    if (typeof r.h === "number") ob.h = num(r.h, 0.01, 60);
+    if (typeof r.tube === "number") ob.tube = num(r.tube, 0.01, 10);
+    if (typeof r.turns === "number") ob.turns = num(r.turns, 0.25, 20);
+    if (typeof r.opacity === "number") ob.opacity = num(r.opacity, 0.1, 1);
+    if (r.wire === true) ob.wire = true;
+    const size = v3(r.size);
+    if (size) ob.size = size.map((x) => Math.max(0.01, Math.abs(x))) as V3;
+    const from = v3(r.from);
+    const to = v3(r.to);
+    if (from) ob.from = from;
+    if (to) ob.to = to;
+    const rot = Array.isArray(r.rot) && r.rot.length >= 3 ? (r.rot.slice(0, 3).map((x) => num(x, -360, 360)) as V3) : undefined;
+    if (rot) ob.rot = rot;
+    if (Array.isArray(r.pts)) ob.pts = (r.pts as unknown[]).map(v3).filter((x): x is V3 => !!x).slice(0, 200);
+    if (typeof r.t === "string") ob.t = clean(r.t, 40);
+    if (r.type === "surface") {
+      ob.f = typeof r.f === "string" ? r.f.slice(0, 100) : "";
+      const xr = range(r.x);
+      const yr = range(r.y);
+      if (!ob.f || !xr || !yr) continue;
+      ob.x = xr;
+      ob.y = yr;
+    }
+    if ((r.type === "bond" || r.type === "arrow") && (!ob.from || !ob.to)) continue;
+    if (r.type === "line" && (!ob.pts || ob.pts.length < 2)) continue;
+    if (r.type === "label" && !ob.t) continue;
+    objects.push(ob);
+    if (objects.length === 60) break;
+  }
+  if (!area || !objects.length) return null;
+  const camera = v3(o.camera);
+  return { k: "scene3d", area, objects, ...(camera ? { camera } : {}), spin: o.spin !== false };
+}

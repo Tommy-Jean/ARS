@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="color-scheme" content="dark" />
+    <title>ARS board</title>
+    <link rel="stylesheet" href="/src/board.css" />
+  </head>
+  <body>
+    <div class="board">
+      <header data-tauri-drag-region>
+        <span id="dot" class="dot"></span>
+        <h1 id="title" data-tauri-drag-region>ARS</h1>
+        <span id="status" class="status" data-tauri-drag-region></span>
+        <button id="deeper" class="deeper" hidden title="Ask Sonnet to think it through and add more">✦ Go deeper</button>
+        <button id="close" class="icon" title="Hide the board" aria-label="Hide the board">✕</button>
+      </header>
+      <div id="stage" class="stage"><canvas id="canvas"></canvas></div>
+    </div>
+    <script type="module" src="/src/board.ts"></script>
+  </body>
+</html>

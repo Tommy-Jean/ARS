@@ -1,6 +1,7 @@
 // Guard: ARS must have no way to read or write files, on any drive.
 // Fails CI if someone adds a file/shell/dialog/opener plugin, widens permissions,
-// uses filesystem or process APIs in Rust, or re-enables file drag-and-drop.
+// uses filesystem or process APIs in Rust, re-enables file drag-and-drop, gives the
+// webview network access, or lets frontend code handle the API key.
 import { readFileSync, readdirSync } from "node:fs";
 
 const problems = [];
@@ -12,7 +13,8 @@ for (const bad of ["tauri-plugin-fs", "tauri-plugin-shell", "tauri-plugin-dialog
 }
 if (/features\s*=\s*\[[^\]]*protocol-asset/.test(cargo)) problems.push("Cargo.toml enables protocol-asset (serves local files)");
 
-const allowedPerms = new Set(["core:default"]);
+// core:default, plus dragging the frameless bar and board (no file, shell or network access).
+const allowedPerms = new Set(["core:default", "core:window:allow-start-dragging", "core:window:allow-hide"]);
 for (const f of readdirSync("src-tauri/capabilities")) {
   const cap = JSON.parse(read(`src-tauri/capabilities/${f}`));
   for (const p of cap.permissions ?? []) {
@@ -24,7 +26,8 @@ for (const f of readdirSync("src-tauri/capabilities")) {
 const rust = readdirSync("src-tauri/src").filter((f) => f.endsWith(".rs"));
 for (const f of rust) {
   const src = read(`src-tauri/src/${f}`).split("#[cfg(test)]")[0];
-  for (const pat of [/std::fs/, /tokio::fs/, /\bFile::(open|create)/, /read_dir/, /std::process/, /Command::new/, /tauri_plugin_(fs|shell|dialog|opener|process)/]) {
+  // std::process::exit (to quit) is fine; starting other programs is not.
+  for (const pat of [/std::fs/, /tokio::fs/, /\bFile::(open|create)/, /read_dir/, /std::process(?!::exit\b)/, /Command::new/, /tauri_plugin_(fs|shell|dialog|opener|process)/]) {
     if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat}`);
   }
 }
@@ -34,8 +37,29 @@ if (conf.app?.security?.assetProtocol?.enable) problems.push("assetProtocol is e
 for (const w of conf.app?.windows ?? []) {
   if (w.dragDropEnabled !== false) problems.push(`window "${w.title}" must set dragDropEnabled:false`);
 }
-if (!/connect-src[^;]*https:\/\/api\.anthropic\.com/.test(conf.app?.security?.csp ?? "")) problems.push("CSP connect-src must allow only the Anthropic API");
-if (/connect-src[^;]*(\*|file:)/.test(conf.app?.security?.csp ?? "")) problems.push("CSP connect-src is too broad");
+// The webview itself gets no network access: all Claude calls go through Rust, which holds the key.
+const csp = conf.app?.security?.csp ?? "";
+const connect = (csp.match(/connect-src([^;]*)/)?.[1] ?? "").replace(/ipc:|http:\/\/ipc\.localhost/g, "");
+if (!csp.includes("connect-src")) problems.push("CSP must set connect-src");
+if (/(\*|file:|https?:|wss?:)/.test(connect)) problems.push("CSP connect-src must not allow any network host (calls go through Rust)");
+
+// Rust may contact exactly one URL, and only from ask.rs.
+const ALLOWED_URL = "https://api.anthropic.com/v1/messages";
+for (const f of rust) {
+  const src = read(`src-tauri/src/${f}`).split("#[cfg(test)]")[0];
+  const code = src.split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+  for (const m of code.matchAll(/https?:\/\/[^"\s)]+/g)) {
+    if (m[0] !== ALLOWED_URL) problems.push(`src-tauri/src/${f} contains URL ${m[0]} (only ${ALLOWED_URL} is allowed)`);
+  }
+  if (f !== "ask.rs" && /reqwest::/.test(code)) problems.push(`src-tauri/src/${f} uses reqwest (network code belongs in ask.rs only)`);
+}
+
+// The key must never be handled by frontend code.
+for (const f of readdirSync("src")) {
+  const src = read(`src/${f}`);
+  if (/x-api-key|api\.anthropic\.com|anthropic-dangerous-direct-browser-access/i.test(src)) problems.push(`src/${f} handles the API key or calls the API directly`);
+  if (/localStorage[^\n]*apiKey|apiKey[^\n]*localStorage/.test(src)) problems.push(`src/${f} stores the API key in web storage`);
+}
 
 const lib = read("src-tauri/src/lib.rs");
 if (!lib.includes("on_navigation")) problems.push("lib.rs lost the navigation lock");

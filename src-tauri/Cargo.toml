@@ -8,13 +8,20 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 xcap = "0.7"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 base64 = "0.22"
+# Native ONNX Runtime for the voice (prebuilt CPU binaries, linked at build time).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "download-binaries", "tls-native", "api-31"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
+
+# Windows Credential Manager (the only supported platform for ARS v0).
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [lib]
 name = "ars_lib"

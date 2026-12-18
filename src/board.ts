@@ -1,0 +1,610 @@
+// An explanation box. Every command (a line, a whole diagram, a formula, a plotted graph)
+// compiles to primitives: pen strokes, text, soft fills and images. The pen then draws those
+// primitives in order across the time the matching sentence is spoken.
+import { emit } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { icons } from "lucide";
+import tex2svgUrl from "tex2svg-webworker/dist/tex2svg.js?url";
+import { BOARD_H, BOARD_W, type Color, type DrawCmd, type Pt } from "./protocol";
+import { durationMs, partialPolyline, planBatch, polylineLength, roundRectPoints, shapePoints } from "./draw";
+import { layoutGraph } from "./layout";
+import { samplePlot } from "./plot";
+import { hideBoard } from "./bridge";
+import { Scene3D } from "./scene3d";
+import { cleanSvg } from "./svgclean";
+
+const INK: Record<Color, string> = {
+  orange: "#ff9a2e", amber: "#ffc857", red: "#ff5a3c", blue: "#6cb6ff",
+  green: "#7ddc8c", white: "#ffeedd", dim: "#8a6a50",
+};
+const FONT = '"Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace';
+
+// --- primitives --------------------------------------------------------------------------
+type Prim = (
+  | { t: "stroke"; pts: Pt[]; c: Color; w: number; dash?: boolean; head?: boolean; css?: string }
+  | { t: "fill"; path: Pt[]; c: Color; alpha: number }
+  | { t: "text"; x: number; y: number; s: string; c: Color; size: number; align?: CanvasTextAlign; bg?: boolean }
+  | { t: "image"; img: CanvasImageSource; x: number; y: number; w: number; h: number; fade?: boolean }
+  | { t: "three"; s3: Scene3D; area: [number, number, number, number] }
+) & { wt?: number };
+
+const weight = (p: Prim): number =>
+  p.wt ??
+  (p.t === "stroke" ? Math.max(8, polylineLength(p.pts)) : p.t === "text" ? 10 + p.s.length * 9 : p.t === "image" ? p.w : p.t === "three" ? 600 : 0);
+
+// --- SVG geometry, for icons: sample any SVG shape into polylines (one per sub-path) ------------
+const svgNS = "http://www.w3.org/2000/svg";
+const scratchSvg = document.createElementNS(svgNS, "svg");
+scratchSvg.setAttribute("style", "position:absolute;width:0;height:0;visibility:hidden");
+document.body.appendChild(scratchSvg);
+
+function sampleShape(tag: string, attrs: Record<string, string>): Pt[][] {
+  const subpaths: { tag: string; attrs: Record<string, string> }[] = [];
+  if (tag === "path" && attrs.d) {
+    // Split at each move-to so separate strokes don't get joined by stray lines.
+    const parts = attrs.d.split(/(?=[Mm])/).filter((x) => x.trim());
+    let prevEnd: Pt | null = null;
+    for (const part of parts) {
+      const d = /^m/.test(part) && prevEnd ? `M${prevEnd[0]} ${prevEnd[1]} ${part}` : part;
+      subpaths.push({ tag: "path", attrs: { d } });
+      const el = document.createElementNS(svgNS, "path");
+      el.setAttribute("d", d);
+      scratchSvg.appendChild(el);
+      const len = el.getTotalLength();
+      const end = el.getPointAtLength(len);
+      prevEnd = [end.x, end.y];
+      el.remove();
+    }
+  } else subpaths.push({ tag, attrs });
+  const out: Pt[][] = [];
+  for (const sp of subpaths) {
+    const el = document.createElementNS(svgNS, sp.tag) as SVGGeometryElement;
+    for (const [k, v] of Object.entries(sp.attrs)) el.setAttribute(k, v);
+    scratchSvg.appendChild(el);
+    try {
+      const len = el.getTotalLength();
+      const n = Math.max(6, Math.min(80, Math.ceil(len / 0.6)));
+      const pts: Pt[] = [];
+      for (let i = 0; i <= n; i++) {
+        const q = el.getPointAtLength((len * i) / n);
+        pts.push([q.x, q.y]);
+      }
+      if (pts.length >= 2) out.push(pts);
+    } catch {
+      /* not a drawable shape */
+    }
+    el.remove();
+  }
+  return out;
+}
+
+const pascal = (kebab: string) => kebab.replace(/(^|-)([a-z0-9])/g, (_m, _d, ch: string) => ch.toUpperCase());
+
+/** A Lucide icon as pen strokes, centred at (cx, cy), `size` pixels tall. */
+function iconPrims(name: string, cx: number, cy: number, size: number, c: Color): Prim[] {
+  const node = (icons as Record<string, [string, Record<string, string>][]>)[pascal(name)];
+  const k = size / 24;
+  const w = Math.max(2, size / 13);
+  if (!node) {
+    // Unknown icon: a simple circle so the layout still reads.
+    return [{ t: "stroke", pts: shapePoints({ k: "circle", p: [cx, cy, size * 0.4], c, w }), c, w }];
+  }
+  const prims: Prim[] = [];
+  for (const [tag, attrs] of node) {
+    for (const pts of sampleShape(tag, attrs)) {
+      prims.push({ t: "stroke", pts: pts.map(([x, y]) => [cx + (x - 12) * k, cy + (y - 12) * k] as Pt), c, w });
+    }
+  }
+  return prims;
+}
+
+// --- formulas: MathJax (in a worker) -> SVG with outlined glyphs -> image -----------------------
+let texWorker: Worker | null = null;
+const texWaiting = new Map<string, ((svg: string) => void)[]>();
+function texToSvg(formula: string): Promise<string> {
+  if (!texWorker) {
+    texWorker = new Worker(tex2svgUrl);
+    texWorker.onmessage = (e: MessageEvent<{ formula: string; svg: string }>) => {
+      const list = texWaiting.get(e.data.formula) ?? [];
+      texWaiting.delete(e.data.formula);
+      list.forEach((r) => r(e.data.svg));
+    };
+  }
+  return new Promise((resolve) => {
+    const list = texWaiting.get(formula) ?? [];
+    list.push(resolve);
+    texWaiting.set(formula, list);
+    if (list.length === 1) texWorker!.postMessage({ formula, display: true });
+    setTimeout(() => resolve(""), 4000);
+  });
+}
+
+async function mathPrims(tex: string, x: number, y: number, size: number, c: Color): Promise<Prim[]> {
+  const svg = await texToSvg(tex);
+  const vb = /viewBox="([-\d.\s]+)"/.exec(svg)?.[1].trim().split(/\s+/).map(Number);
+  if (!svg || !vb || vb.length !== 4 || /merror/.test(svg)) {
+    return [{ t: "text", x, y: y + size, s: tex, c, size: size * 0.7 }]; // show the source if it won't typeset
+  }
+  const w = (vb[2] / 1000) * size;
+  const h = (vb[3] / 1000) * size;
+  // Replace MathJax's own size (in ex units) with pixels, so the image rasterises crisply.
+  const colored = svg
+    .replace(/currentColor/g, INK[c])
+    .replace(/^<svg([^>]*?)\swidth="[^"]*"/, "<svg$1")
+    .replace(/^<svg([^>]*?)\sheight="[^"]*"/, "<svg$1")
+    .replace(/^<svg /, `<svg width="${Math.round(w * 2)}" height="${Math.round(h * 2)}" `);
+  const img = new Image();
+  img.src = URL.createObjectURL(new Blob([colored], { type: "image/svg+xml" }));
+  try {
+    await img.decode();
+  } catch {
+    return [{ t: "text", x, y: y + size, s: tex, c, size: size * 0.7 }];
+  }
+  const scale = Math.min(1, (BOARD_W - 20 - x) / w);
+  return [{ t: "image", img, x, y, w: w * scale, h: h * scale }];
+}
+
+// --- illustrations: the model's SVG, sanitised, traced by the pen, then coloured in -------------
+async function illustration(src: string, area: [number, number, number, number]): Promise<Prim[]> {
+  const clean = cleanSvg(src);
+  if (!clean) return [{ t: "text", x: area[0], y: area[1] + 30, s: "(couldn't draw that one)", c: "dim", size: 18 }];
+  const holder = document.createElement("div");
+  holder.style.cssText = "position:absolute;left:-10000px;top:0;visibility:hidden";
+  holder.innerHTML = clean; // sanitised: shapes and gradients only
+  document.body.appendChild(holder);
+  const svgEl = holder.querySelector("svg") as SVGSVGElement;
+  const vb = svgEl.viewBox.baseVal;
+  const vx = vb && vb.width ? vb.x : 0;
+  const vy = vb && vb.width ? vb.y : 0;
+  const vw = vb && vb.width ? vb.width : Number(svgEl.getAttribute("width")) || 100;
+  const vh = vb && vb.height ? vb.height : Number(svgEl.getAttribute("height")) || 100;
+  svgEl.setAttribute("width", String(vw));
+  svgEl.setAttribute("height", String(vh));
+  const [ax, ay, aw, ah] = area;
+  const k = Math.min(aw / vw, ah / vh);
+  const ox = ax + (aw - vw * k) / 2;
+  const oy = ay + (ah - vh * k) / 2;
+
+  const strokes: Prim[] = [];
+  const shapes = Array.from(svgEl.querySelectorAll("path,circle,ellipse,rect,line,polyline,polygon"))
+    .filter((el) => !el.closest("defs,clipPath,clippath"))
+    .slice(0, 300) as SVGGeometryElement[];
+  for (const el of shapes) {
+    let len = 0;
+    try {
+      len = el.getTotalLength();
+    } catch {
+      continue;
+    }
+    if (!(len > 0)) continue;
+    const ctm = el.getCTM();
+    const n = Math.max(6, Math.min(70, Math.ceil((len * k) / 5)));
+    const step = len / n;
+    const paint = (a: string | null) => (a && a !== "none" && !a.startsWith("url(") ? a : null);
+    const css = paint(el.getAttribute("stroke")) ?? paint(el.getAttribute("fill")) ?? INK.dim;
+    let cur: Pt[] = [];
+    let prev: DOMPoint | null = null;
+    const flush = () => {
+      if (cur.length >= 2) strokes.push({ t: "stroke", pts: cur, c: "white", w: 1.6, css });
+      cur = [];
+    };
+    for (let i = 0; i <= n; i++) {
+      let q = el.getPointAtLength(step * i);
+      if (ctm) q = q.matrixTransform(ctm);
+      if (prev && Math.hypot(q.x - prev.x, q.y - prev.y) > step * 3 + 1) flush(); // a jump between sub-paths
+      cur.push([ox + (q.x + vx) * k, oy + (q.y + vy) * k]);
+      prev = q;
+    }
+    flush();
+  }
+  holder.remove();
+
+  const img = new Image();
+  const sized = clean
+    .replace(/^<svg([^>]*?)\swidth="[^"]*"/, "<svg$1")
+    .replace(/^<svg([^>]*?)\sheight="[^"]*"/, "<svg$1")
+    .replace(/^<svg /, `<svg width="${Math.round(vw * k * 2)}" height="${Math.round(vh * k * 2)}" `);
+  img.src = URL.createObjectURL(new Blob([sized], { type: "image/svg+xml" }));
+  const prims: Prim[] = strokes;
+  const sketchWeight = strokes.reduce((a, p) => a + weight(p), 0);
+  try {
+    await img.decode();
+    prims.push({ t: "image", img, x: ox, y: oy, w: vw * k, h: vh * k, fade: true, wt: Math.max(200, sketchWeight * 0.45) });
+  } catch {
+    /* keep the sketch */
+  }
+  return prims;
+}
+
+// --- 3D scenes: live WebGL views laid over the board -----------------------------------------------
+const scenes: { s3: Scene3D; area: [number, number, number, number] }[] = [];
+function placeScenes(): void {
+  const dpr = window.devicePixelRatio || 1;
+  for (const { s3, area } of scenes) {
+    const [x, y, w, h] = area;
+    s3.place((x * view.k + view.ox) / dpr, (y * view.k + view.oy) / dpr, (w * view.k) / dpr, (h * view.k) / dpr);
+  }
+}
+function clearScenes(): void {
+  while (scenes.length) scenes.pop()!.s3.dispose();
+}
+
+// --- compile each command to primitives ------------------------------------------------------
+function textW(s: string, size: number): number {
+  ctx.font = `${size}px ${FONT}`;
+  return ctx.measureText(s).width;
+}
+
+function niceTicks(lo: number, hi: number, n = 5): number[] {
+  const raw = (hi - lo) / n;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? raw;
+  const out: number[] = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(Math.round(v * 1e6) / 1e6);
+  return out;
+}
+const fmt = (v: number) => (Math.abs(v) >= 1000 || (Math.abs(v) < 0.01 && v !== 0) ? v.toExponential(0) : String(Math.round(v * 100) / 100));
+
+async function compile(c: DrawCmd): Promise<Prim[]> {
+  switch (c.k) {
+    case "clear":
+      return [];
+    case "text":
+      return [{ t: "text", x: c.p[0], y: c.p[1], s: c.t, c: c.c, size: c.s }];
+    case "box": {
+      const [x, y, w, h] = c.p;
+      const outline = roundRectPoints(x, y, w, h, Math.min(12, h / 4));
+      const prims: Prim[] = [{ t: "stroke", pts: outline, c: c.c, w: c.w, dash: c.dash }];
+      if (c.fill) prims.push({ t: "fill", path: outline, c: c.c, alpha: 0.14 });
+      if (c.t) prims.push({ t: "text", x: x + w / 2, y: y + h / 2 + c.s * 0.35, s: c.t, c: "white", size: Math.min(c.s, (w - 14) / Math.max(1, c.t.length * 0.6)), align: "center" });
+      return prims;
+    }
+    case "rect":
+    case "circle": {
+      const pts = shapePoints(c);
+      const prims: Prim[] = [{ t: "stroke", pts, c: c.c, w: c.w, dash: c.dash }];
+      if (c.fill) prims.push({ t: "fill", path: pts, c: c.c, alpha: 0.16 });
+      return prims;
+    }
+    case "line":
+    case "arrow":
+    case "curve":
+      return [{ t: "stroke", pts: shapePoints(c), c: c.c, w: c.w, dash: c.dash, head: c.k === "arrow" || (c.k === "curve" && c.head) }];
+    case "path":
+      return [{ t: "stroke", pts: c.d, c: c.c, w: c.w }];
+    case "icon": {
+      const prims = iconPrims(c.n, c.p[0], c.p[1], c.s, c.c);
+      if (c.t) prims.push({ t: "text", x: c.p[0], y: c.p[1] + c.s / 2 + 22, s: c.t, c: "white", size: 18, align: "center" });
+      return prims;
+    }
+    case "math":
+      return mathPrims(c.tex, c.p[0], c.p[1], c.s, c.c);
+    case "scene3d": {
+      const s3 = new Scene3D(c.objects, c.camera, c.spin);
+      s3.reveal(0);
+      scenes.push({ s3, area: c.area });
+      while (scenes.length > 3) scenes.shift()!.s3.dispose(); // WebGL contexts are limited
+      stage.appendChild(s3.el);
+      placeScenes();
+      return [{ t: "three", s3, area: c.area }];
+    }
+    case "svg":
+      return illustration(c.svg, c.area);
+    case "graph": {
+      const L = layoutGraph(c);
+      const prims: Prim[] = [];
+      for (const n of L.nodes) {
+        const outline = roundRectPoints(n.x, n.y, n.w, n.h, Math.min(14, n.h / 3));
+        prims.push({ t: "stroke", pts: outline, c: n.c, w: 2.5 });
+        prims.push({ t: "fill", path: outline, c: n.c, alpha: 0.12 });
+        const iconSize = n.icon ? Math.min(n.h * 0.6, 34) : 0;
+        if (n.icon) prims.push(...iconPrims(n.icon, n.x + 12 + iconSize / 2, n.y + n.h / 2, iconSize, n.c));
+        const room = n.w - (n.icon ? iconSize + 24 : 16);
+        const size = Math.min(n.font, room / Math.max(1, n.t.length * 0.6));
+        prims.push({ t: "text", x: n.x + (n.icon ? iconSize + 18 : 0) + (n.icon ? room / 2 : n.w / 2), y: n.y + n.h / 2 + size * 0.35, s: n.t, c: "white", size, align: "center" });
+      }
+      for (const e of L.edges) {
+        if (e.pts.length >= 2) prims.push({ t: "stroke", pts: e.pts, c: "amber", w: 2, head: true });
+        if (e.t) prims.push({ t: "text", x: e.lx, y: e.ly + 5, s: e.t, c: "amber", size: 15, align: "center", bg: true });
+      }
+      return prims;
+    }
+    case "plot": {
+      const P = samplePlot(c);
+      const [ax, ay, aw, ah] = c.area;
+      const prims: Prim[] = [];
+      const y0 = c.y[0] <= 0 && c.y[1] >= 0 ? P.toY(0) : ay + ah;
+      const x0 = c.x[0] <= 0 && c.x[1] >= 0 ? P.toX(0) : ax;
+      prims.push({ t: "stroke", pts: [[ax, y0], [ax + aw, y0]], c: "dim", w: 2, head: true });
+      prims.push({ t: "stroke", pts: [[x0, ay + ah], [x0, ay]], c: "dim", w: 2, head: true });
+      for (const v of niceTicks(c.x[0], c.x[1])) {
+        if (Math.abs(v) < 1e-9) continue;
+        const x = P.toX(v);
+        prims.push({ t: "stroke", pts: [[x, y0 - 4], [x, y0 + 4]], c: "dim", w: 1.5 });
+        prims.push({ t: "text", x, y: y0 + 20, s: fmt(v), c: "dim", size: 13, align: "center" });
+      }
+      for (const v of niceTicks(c.y[0], c.y[1])) {
+        if (Math.abs(v) < 1e-9) continue;
+        const y = P.toY(v);
+        prims.push({ t: "stroke", pts: [[x0 - 4, y], [x0 + 4, y]], c: "dim", w: 1.5 });
+        prims.push({ t: "text", x: x0 - 8, y: y + 4, s: fmt(v), c: "dim", size: 13, align: "right" });
+      }
+      if (c.xl) prims.push({ t: "text", x: ax + aw, y: y0 - 10, s: c.xl, c: "dim", size: 16, align: "right" });
+      if (c.yl) prims.push({ t: "text", x: x0 + 10, y: ay + 14, s: c.yl, c: "dim", size: 16 });
+      for (const cv of P.curves) {
+        for (const seg of cv.segs) prims.push({ t: "stroke", pts: seg, c: cv.c, w: 3 });
+        const last = cv.segs.at(-1)?.at(-1);
+        if (cv.t && last) prims.push({ t: "text", x: Math.min(last[0], ax + aw - textW(cv.t, 17)) - 4, y: last[1] - 10, s: cv.t, c: cv.c, size: 17 });
+      }
+      return prims;
+    }
+    case "bars": {
+      const [ax, ay, aw, ah] = c.area;
+      const max = Math.max(...c.data.map((d) => d[1]), 0) || 1;
+      const gap = aw / c.data.length;
+      const bw = gap * 0.62;
+      const prims: Prim[] = [{ t: "stroke", pts: [[ax, ay + ah - 24], [ax + aw, ay + ah - 24]], c: "dim", w: 2 }];
+      c.data.forEach(([label, v], i) => {
+        const h = Math.max(0, ((ah - 56) * v) / max);
+        const x = ax + gap * i + (gap - bw) / 2;
+        const y = ay + ah - 24 - h;
+        const outline: Pt[] = [[x, ay + ah - 24], [x, y], [x + bw, y], [x + bw, ay + ah - 24]];
+        prims.push({ t: "stroke", pts: outline, c: c.c, w: 2.5 });
+        prims.push({ t: "fill", path: [...outline, outline[0]], c: c.c, alpha: 0.35 });
+        prims.push({ t: "text", x: x + bw / 2, y: y - 8, s: `${fmt(v)}${c.unit ? ` ${c.unit}` : ""}`, c: "white", size: 15, align: "center" });
+        prims.push({ t: "text", x: x + bw / 2, y: ay + ah - 4, s: label, c: "dim", size: 15, align: "center" });
+      });
+      return prims;
+    }
+  }
+}
+
+// --- drawing ---------------------------------------------------------------------------------
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const canvas = $<HTMLCanvasElement>("canvas");
+const ctx = canvas.getContext("2d")!;
+const stage = $("stage");
+
+type Job = { cmd: DrawCmd; dur: number; prims: Promise<Prim[]> };
+let done: Prim[][] = [];
+let jobs: Job[] = [];
+let cur: { prims: Prim[]; total: number; t0: number; dur: number; clear: boolean } | null = null;
+let loading = false;
+let raf = 0;
+let view = { k: 1, ox: 0, oy: 0 };
+
+function fit(): void {
+  const r = stage.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(r.width * dpr);
+  canvas.height = Math.round(r.height * dpr);
+  const pad = 14;
+  const k = Math.min((r.width - pad * 2) / BOARD_W, (r.height - pad * 2) / BOARD_H);
+  view = { k: k * dpr, ox: ((r.width - BOARD_W * k) / 2) * dpr, oy: ((r.height - BOARD_H * k) / 2) * dpr };
+  placeScenes();
+  render(performance.now());
+}
+new ResizeObserver(fit).observe(stage);
+
+function head(from: Pt, to: Pt, c: Color, w: number): void {
+  const a = Math.atan2(to[1] - from[1], to[0] - from[0]);
+  const s = 9 + w * 2.2;
+  ctx.fillStyle = INK[c];
+  ctx.beginPath();
+  ctx.moveTo(to[0], to[1]);
+  ctx.lineTo(to[0] - s * Math.cos(a - 0.42), to[1] - s * Math.sin(a - 0.42));
+  ctx.lineTo(to[0] - s * Math.cos(a + 0.42), to[1] - s * Math.sin(a + 0.42));
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** Draw one primitive up to fraction f; returns where the pen is. */
+function drawPrim(p: Prim, f: number): Pt | null {
+  if (p.t === "stroke") {
+    const part = f >= 1 ? p.pts : partialPolyline(p.pts, f);
+    if (part.length < 2) return part[0] ?? null;
+    ctx.strokeStyle = p.css ?? INK[p.c];
+    ctx.lineWidth = p.w;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.setLineDash(p.dash ? [p.w * 3.5, p.w * 2.8] : []);
+    ctx.beginPath();
+    ctx.moveTo(part[0][0], part[0][1]);
+    for (let i = 1; i < part.length; i++) ctx.lineTo(part[i][0], part[i][1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (p.head && f >= 1 && part.length >= 2) head(part[Math.max(0, part.length - 3)], part[part.length - 1], p.c, p.w);
+    return part[part.length - 1];
+  }
+  if (p.t === "fill") {
+    if (f <= 0) return null;
+    ctx.fillStyle = INK[p.c];
+    ctx.globalAlpha = p.alpha * Math.min(1, f);
+    ctx.beginPath();
+    ctx.moveTo(p.path[0][0], p.path[0][1]);
+    for (const q of p.path.slice(1)) ctx.lineTo(q[0], q[1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    return null;
+  }
+  if (p.t === "text") {
+    const shown = p.s.slice(0, Math.ceil(p.s.length * Math.min(1, f)));
+    ctx.font = `${p.size}px ${FONT}`;
+    ctx.textAlign = p.align ?? "left";
+    const w = ctx.measureText(p.s).width;
+    if (p.bg) {
+      ctx.fillStyle = "rgba(12,7,3,0.92)";
+      const left = p.align === "center" ? p.x - w / 2 : p.align === "right" ? p.x - w : p.x;
+      ctx.fillRect(left - 4, p.y - p.size * 0.85, w + 8, p.size * 1.15);
+    }
+    ctx.fillStyle = INK[p.c];
+    // Centred text is typed from its final left edge, so it doesn't jump around.
+    if (p.align === "center" || p.align === "right") {
+      const left = p.align === "center" ? p.x - w / 2 : p.x - w;
+      ctx.textAlign = "left";
+      ctx.fillText(shown, left, p.y);
+      ctx.textAlign = "start";
+      return [left + ctx.measureText(shown).width, p.y - p.size * 0.35];
+    }
+    ctx.fillText(shown, p.x, p.y);
+    ctx.textAlign = "start";
+    return [p.x + ctx.measureText(shown).width, p.y - p.size * 0.35];
+  }
+  if (p.t === "three") {
+    p.s3.reveal(f);
+    return null;
+  }
+  if (p.img instanceof HTMLImageElement && !(p.img.complete && p.img.naturalWidth > 0)) return null;
+  if (p.fade) {
+    // illustrations: colour fades in over the pen sketch
+    ctx.globalAlpha = Math.min(1, f);
+    ctx.drawImage(p.img, p.x, p.y, p.w, p.h);
+    ctx.globalAlpha = 1;
+    return null;
+  }
+  // formulas: revealed left to right
+  const w = p.w * Math.min(1, f);
+  if (w <= 0) return null;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(p.x, p.y - 2, w, p.h + 4);
+  ctx.clip();
+  ctx.drawImage(p.img, p.x, p.y, p.w, p.h);
+  ctx.restore();
+  return [p.x + w, p.y + p.h / 2];
+}
+
+/** One broken element must never stop the board. */
+function safeDraw(p: Prim, f: number): Pt | null {
+  try {
+    return drawPrim(p, f);
+  } catch (e) {
+    console.warn("ARS board: skipped an element", e);
+    return null;
+  }
+}
+
+/** Draw a whole command at progress f (0..1), primitives one after another by weight. */
+function drawPrims(prims: Prim[], total: number, f: number): Pt | null {
+  let budget = f * total;
+  let tip: Pt | null = null;
+  for (const p of prims) {
+    const w = weight(p);
+    const pf = w === 0 ? (budget > 0 ? 1 : 0) : Math.max(0, Math.min(1, budget / w));
+    if (pf <= 0 && w > 0) break;
+    const t = safeDraw(p, pf);
+    if (t && Number.isFinite(t[0]) && Number.isFinite(t[1])) tip = t;
+    budget -= w;
+  }
+  return f >= 1 ? null : tip;
+}
+
+function render(now: number): void {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(view.k, 0, 0, view.k, view.ox, view.oy);
+  for (const prims of done) for (const p of prims) safeDraw(p, 1);
+  if (cur) {
+    const f = Math.min(1, (now - cur.t0) / cur.dur);
+    const tip = drawPrims(cur.prims, cur.total, f);
+    if (tip) {
+      const g = ctx.createRadialGradient(tip[0], tip[1], 0, tip[0], tip[1], 14);
+      g.addColorStop(0, "rgba(255,240,210,0.95)");
+      g.addColorStop(0.3, "rgba(255,150,40,0.55)");
+      g.addColorStop(1, "rgba(255,120,20,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(tip[0], tip[1], 14, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+async function next(): Promise<void> {
+  if (cur || loading || !jobs.length) return;
+  const j = jobs.shift()!;
+  loading = true;
+  const prims = await j.prims.catch(() => [] as Prim[]);
+  loading = false;
+  if (j.cmd.k === "clear") {
+    done = [];
+    clearScenes();
+  }
+  cur = { prims, total: prims.reduce((a, p) => a + weight(p), 0) || 1, t0: performance.now(), dur: j.dur, clear: j.cmd.k === "clear" };
+  kick();
+}
+
+function tick(now: number): void {
+  raf = 0;
+  render(now);
+  if (cur && now - cur.t0 >= cur.dur) {
+    if (!cur.clear) done.push(cur.prims);
+    cur = null;
+    void next();
+  }
+  if (cur) kick();
+}
+
+function kick(): void {
+  if (!raf) raf = requestAnimationFrame(tick);
+}
+
+/** Queue a sentence's shapes to be drawn across `ms`. If the pen is behind, catch up first. */
+function play(cmds: DrawCmd[], ms: number): void {
+  if (jobs.length) jobs = jobs.map((j) => ({ ...j, dur: Math.min(j.dur, 120) }));
+  if (cur) cur.dur = Math.min(cur.dur, performance.now() - cur.t0 + 150);
+  const durs = planBatch(cmds, ms);
+  // Start compiling now (formulas take a moment), draw in order.
+  cmds.forEach((cmd, i) => jobs.push({ cmd, dur: durs[i] ?? durationMs(cmd), prims: compile(cmd) }));
+  void next();
+}
+
+// --- header ------------------------------------------------------------------------------------
+const titleEl = $("title");
+const statusEl = $("status");
+const dot = $("dot");
+const deeper = $<HTMLButtonElement>("deeper");
+
+function setStatus(text: string, kind: "thinking" | "live" | "done" | "error" | "" = ""): void {
+  statusEl.textContent = text;
+  dot.className = `dot ${kind}`;
+}
+
+deeper.addEventListener("click", () => void emit("ars:deeper"));
+$("close").addEventListener("click", () => {
+  void emit("ars:board-closed", me.label);
+  // Box 1 closes the whole explanation; boxes 2 and 3 close just themselves. Hide directly,
+  // and fall back to the app command.
+  const w = getCurrentWebviewWindow();
+  if (w.label === "board") void hideBoard().catch(() => w.hide().catch(() => {}));
+  else void w.hide().catch(() => hideBoard().catch(() => {}));
+});
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") void emit("ars:cancel");
+});
+
+// --- events from the orb (sent to this window only) ----------------------------------------------
+const me = getCurrentWebviewWindow();
+void me.listen<{ title?: string }>("board:reset", (e) => {
+  clearScenes();
+  done = [];
+  jobs = [];
+  cur = null;
+  titleEl.textContent = e.payload.title || "…";
+  deeper.hidden = true;
+  setStatus("");
+  render(performance.now());
+});
+void me.listen<string>("board:title", (e) => (titleEl.textContent = e.payload));
+void me.listen<{ cmds: DrawCmd[]; ms: number }>("board:play", (e) => play(e.payload.cmds, e.payload.ms));
+void me.listen<{ text: string; kind?: "thinking" | "live" | "done" | "error" }>("board:status", (e) =>
+  setStatus(e.payload.text, e.payload.kind ?? ""),
+);
+void me.listen<{ available: boolean; running: boolean }>("board:deep", (e) => {
+  deeper.hidden = !e.payload.available && !e.payload.running;
+  deeper.disabled = e.payload.running;
+  deeper.textContent = e.payload.running ? "✦ Thinking deeper…" : "✦ Go deeper";
+});
+
+fit();

@@ -2,70 +2,61 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
     <title>ARS</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <div id="app">
-      <aside class="side">
-        <header>
-          <h1>ARS</h1>
+    <div id="root">
+      <div id="orb-wrap">
+        <canvas id="orb" title="Click to talk · drag to move · right-click to type"></canvas>
+        <div id="menu">
+          <button id="type-btn" title="Type a question" aria-label="Type a question">⌨</button>
+          <button id="eye" title="Watch my screen" aria-label="Watch my screen" aria-pressed="false">◉</button>
+          <button id="deeper" title="Go deeper (Sonnet thinks it through)" aria-label="Go deeper" disabled>✦</button>
+          <button id="new-topic" title="New topic (forget this conversation, keep notes)" aria-label="New topic">↺</button>
           <button id="settings-btn" title="Settings" aria-label="Settings">⚙</button>
-        </header>
-        <div id="log" class="log" aria-live="polite"></div>
-        <div class="controls">
-          <div class="row">
-            <select id="mode" aria-label="Mode">
-              <option value="teach">Teach me</option>
-              <option value="ideas">Help me with ideas</option>
-            </select>
-            <label class="check"><input type="checkbox" id="use-screen" checked /> look at my screen</label>
-          </div>
-          <form id="ask-form" class="row">
-            <input id="ask" type="text" placeholder="Ask anything, or hold the mic…" autocomplete="off" />
-            <button type="button" id="mic" title="Talk (Ctrl+Alt+Space)" aria-label="Talk">🎙</button>
-            <button type="submit" id="send">Ask</button>
-          </form>
-          <div class="hint">Ctrl+Alt+Space to talk · Esc to stop</div>
+          <button id="close" title="Quit ARS" aria-label="Quit ARS">✕</button>
         </div>
-      </aside>
-      <main class="stage">
-        <div id="empty" class="empty">Ask me something. I'll explain it out loud and draw it here.</div>
-        <div id="lesson" class="lesson" hidden>
-          <div class="lesson-head">
-            <h2 id="lesson-title"></h2>
-            <div class="transport">
-              <button id="prev" aria-label="Previous step">⏮</button>
-              <button id="play" aria-label="Play or pause">⏯</button>
-              <button id="next" aria-label="Next step">⏭</button>
-              <span id="step-count"></span>
-            </div>
-          </div>
-          <div class="panes">
-            <div id="shot-pane" class="shot-pane" hidden>
-              <div class="shot-wrap"><img id="shot" alt="Your screen when you asked" /><div id="shot-overlay"></div></div>
-            </div>
-            <iframe id="visual" class="visual" sandbox="" title="Visual explanation"></iframe>
-          </div>
-          <p id="caption" class="caption"></p>
+      </div>
+      <div id="side">
+        <div id="bubble" class="bubble" hidden>
+          <p id="caption"></p>
+          <div class="foot"><span id="status"></span><span id="meter"><i></i></span></div>
         </div>
-      </main>
+        <form id="ask-form" class="bubble" hidden>
+          <input id="ask" type="text" placeholder="Ask anything…" autocomplete="off" spellcheck="false" />
+        </form>
+        <form id="settings" class="bubble settings" hidden>
+          <h3>ARS settings</h3>
+          <label>Anthropic API key
+            <input id="api-key" type="password" placeholder="sk-ant-…" autocomplete="off" />
+          </label>
+          <p id="key-status" class="note"></p>
+          <button type="button" id="remove-key" hidden>Remove saved key</button>
+          <div class="two">
+            <label>Voice <select id="voice"></select></label>
+            <label>Voice speed <input id="rate" type="range" min="0.7" max="1.5" step="0.05" /></label>
+          </div>
+          <div class="row"><span><button type="button" id="test-voice">▶ Test voice</button> <button type="button" id="voice-check">Voice check</button></span>
+            <label class="check"><input id="wake" type="checkbox" /> Listen for “Hey ARS”</label></div>
+          <label>Personality <textarea id="persona" rows="4" maxlength="2000" spellcheck="false"></textarea></label>
+          <pre id="check-out" class="check-out" hidden></pre>
+          <div class="two">
+            <label>Fast model <input id="fast-model" type="text" spellcheck="false" /></label>
+            <label>Deep model <input id="deep-model" type="text" spellcheck="false" /></label>
+          </div>
+          <label>What ARS remembers about you</label>
+          <pre id="notes" class="check-out"></pre>
+          <button type="button" id="forget-notes" hidden>Forget these</button>
+          <label>Style
+            <select id="mode"><option value="teach">Teach me</option><option value="ideas">Think with me</option></select>
+          </label>
+          <p class="note">Your key stays in Windows Credential Manager. Voice and speech recognition run on this PC; only your question (and, while watching, a few screen frames) go to Claude.</p>
+          <div class="actions"><button type="button" id="cancel-settings">Cancel</button><button type="submit" class="primary">Save</button></div>
+        </form>
+      </div>
     </div>
-    <dialog id="settings">
-      <form method="dialog">
-        <h3>Settings</h3>
-        <label>Anthropic API key
-          <input id="api-key" type="password" placeholder="sk-ant-…" autocomplete="off" />
-        </label>
-        <label>Model
-          <input id="model" type="text" />
-        </label>
-        <label>Voice speed <input id="rate" type="range" min="0.7" max="1.5" step="0.05" /></label>
-        <p class="note">The key is stored only in this app's local storage on this PC.</p>
-        <menu><button value="cancel">Cancel</button><button id="save-settings" value="default">Save</button></menu>
-      </form>
-    </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
