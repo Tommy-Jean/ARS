@@ -9,6 +9,10 @@ Tommy builds ARS and tests it on his own Windows PC by installing the build from
 (he does not build locally). He wants plain-language explanations and working results, and
 judges ARS by using it: speed, how natural the voice is, and how good the drawings are.
 
+## Build target — owner's standing instruction
+
+**Windows desktop only by default.** Tommy explicitly does not want a web version, standalone HTML playground, browser preview, or separate web build unless he asks for it. Do not build, publish, or upload those on routine changes. Keep the existing playground source for an explicit future request. The embedded webview frontend is required by the Tauri Windows installer; compiling that frontend as part of packaging Windows is not a separate web version. Keep fast unit tests, security checks and the real Windows application self-test.
+
 ## What ARS is
 
 An always-on-top Windows tutor (Tauri 2 + TypeScript + Rust). An animated orange pixel orb sits on
@@ -100,13 +104,13 @@ doesn't change. Keep rule 3: one hard-coded URL, only from Rust, key never in th
 
 ## Checking your work
 
-- `npm test` (vitest, ~70 tests), `npx tsc --noEmit`, `npm run check:no-fs`, `npm run build`.
+- `npm test` (vitest), `npx tsc --noEmit`, `npm run check:no-fs`. The embedded frontend is built by Tauri when packaging Windows.
 - The full Tauri crate needs Windows (or GTK/WebKit on Linux) to compile; CI is the compile check.
-- CI (`.github/workflows/build-windows.yml`, every push): web tests + voice smoke test on Ubuntu; on Windows:
+- CI (`.github/workflows/build-windows.yml`): a single Windows job runs unit tests and the security guard, then
   `cargo test` (incl. voice faster than real time), installer build, and an **app self-test**
   (`ARS_SELFTEST=1 ars.exe`) that loads voice + ears, speaks and transcribes a sentence, prints
   `=== ARS SELFTEST === … === END ===`, then presses the orb's ✕ and must exit (fails on timeout).
-  Read that block in the job log after every change. The only uploaded normal-build artifact is `ARS-windows-installer`; browser/playground tests remain internal. The app self-test must complete the natural voice queue and quit cleanly.
+  Read that block in the job log after every change. The only uploaded normal-build artifact is `ARS-windows-installer`; standalone browser/playground builds and tests are opt-in only. The app self-test must complete the natural voice queue and quit cleanly.
 - Look up the real run URL with `gh run list` before giving Tommy a link; don't guess it.
 
 ## Open items / ideas
