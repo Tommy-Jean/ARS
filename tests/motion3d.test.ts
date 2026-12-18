@@ -25,6 +25,12 @@ describe("generic animated scenes",()=>{
     expect(motionPose(k,2)).toEqual({p:[0,2,0],rot:[0,0,30]});
     expect(motionPose(k,4)).toEqual({p:[0,0,0],rot:[0,0,0]});
   });
+  it("supports generic ellipsoids with precise dimensions and transparent materials",()=>{
+    expect(scene([{type:"ellipsoid",size:[8,3.5,3.5],finish:"glass",opacity:.2}])).toMatchObject({
+      k:"scene3d",objects:[{type:"ellipsoid",size:[8,3.5,3.5],finish:"glass",opacity:.2}]
+    });
+    expect(scene([{type:"ellipsoid"}])).toBeNull();
+  });
   it("rejects malformed geometry, unknown groups, nonnumeric and executable values",()=>{
     expect(scene([{type:"loft",sections:[sections[0],{y:.4,pts:sections[1].pts}]}])).toBeNull();
     expect(scene([{type:"box",group:"missing"}])).toBeNull();

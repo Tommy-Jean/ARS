@@ -81,7 +81,7 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
   text → phonemes/tokens in the webview. Reason: ONNX Runtime's wasm helper threads crash inside WebView2
   ("Uncaught [object Event]"), which made the in-browser voice hang. Windows voices are the fallback.
 - **Speech recognition stays in a web worker, single-threaded** for the same reason.
-- Haiku request: `thinking: {type: "disabled"}`, `output_config.effort: "low"`, max_tokens 4000.
+- Haiku simple requests: `thinking: {type: "disabled"}`, `output_config.effort: "low"`, max_tokens 4000. Explicit teaching/visual explanations use the same Haiku with high effort, default adaptive thinking, and max_tokens 10000 so it can plan detailed visuals. The board Stats button shows model/effort, time to DRAW, accepted/rejected commands, and local renderer skips; no raw sensitive content is logged.
   Sonnet (deep): no thinking field, effort "high", 16000. Prompt caching on the system prompt and history.
   No `tool_choice` (it returned 400 on Sonnet 5.5).
 - Hotkey Ctrl+Alt+A (Ctrl+Alt+Space clashed with Claude desktop and crashed ARS); registration failure is non-fatal.

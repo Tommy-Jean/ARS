@@ -23,7 +23,7 @@ export type SimulationCmd =
   | { k: "sim"; preset: "engine"; area: Area; phase: EnginePhase | "cycle" }
   | { k: "sim"; preset: "pendulum"; area: Area; length: number; gravity: number };
 export type Obj3 = {
-  type: "sphere" | "box" | "cylinder" | "cone" | "torus" | "bond" | "arrow" | "line" | "orbit" | "helix" | "surface" | "label" | "plane" | "tube" | "loft" | "sweep" | "flow";
+  type: "sphere" | "ellipsoid" | "box" | "cylinder" | "cone" | "torus" | "bond" | "arrow" | "line" | "orbit" | "helix" | "surface" | "label" | "plane" | "tube" | "loft" | "sweep" | "flow";
   c: Color;
   finish?: Finish; inner?: number; arc?: number; hex?: string; group?: string; repeat?: Repeat3; sections?: Section3[]; count?: number; period?: number;
   p?: V3; r?: number; h?: number; size?: V3; tube?: number; from?: V3; to?: V3; pts?: V3[]; turns?: number;
@@ -249,7 +249,7 @@ function parseGraph(o: Record<string, unknown>): Cmd | null {
   return { k: "graph", area, dir: o.dir === "TB" ? "TB" : "LR", nodes, edges };
 }
 
-const TYPES3 = new Set(["sphere", "box", "cylinder", "cone", "torus", "bond", "arrow", "line", "orbit", "helix", "surface", "label", "plane", "tube", "loft", "sweep", "flow"]);
+const TYPES3 = new Set(["sphere", "ellipsoid", "box", "cylinder", "cone", "torus", "bond", "arrow", "line", "orbit", "helix", "surface", "label", "plane", "tube", "loft", "sweep", "flow"]);
 const c3 = (v: unknown) => bounded3(v, -50, 50, 0);
 const v3 = (v: unknown): V3 | undefined => (Array.isArray(v) && v.length >= 3 ? [c3(v[0]), c3(v[1]), c3(v[2])] : undefined);
 
@@ -277,6 +277,7 @@ function parseScene3d(o: Record<string, unknown>): Cmd | null {
     if (r.wire === true) ob.wire = true;
     const size = v3(r.size);
     if (size) ob.size = size.map((x) => Math.max(0.01, Math.abs(x))) as V3;
+    if (r.type === "ellipsoid" && !size) continue;
     if (["matte", "metal", "gloss", "glass"].includes(r.finish as string)) ob.finish = r.finish as Finish;
     if (ob.type === "tube") {
       ob.r = Math.max(0.1, ob.r ?? 1);

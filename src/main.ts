@@ -13,7 +13,7 @@ import { isScene, type SceneCmd } from "./protocol";
 import { Mic } from "./mic";
 import { Orb, type OrbMode } from "./orb";
 import { buildRequest, DEEPER_PROMPT } from "./prompt";
-import { runAnswer } from "./session";
+import { answerDiagnostics, runAnswer } from "./session";
 import { DEFAULT_PERSONA, loadSettings, migrateLegacyKey, saveSettings } from "./settings";
 import { Speaker, VOICES } from "./speaker";
 import type { Mode } from "./types";
@@ -87,6 +87,7 @@ meterLoop();
 // overtaken by the drawings queued after it.
 const router = new BoxRouter();
 let boxChain: Promise<string> = Promise.resolve("board");
+let latestAudit = "";
 
 function toBox(event: string, payload?: unknown): void {
   if (!inApp()) return;
@@ -100,6 +101,7 @@ function applyBox(a: BoxAction): void {
   boxChain = boxChain.then(async (prev) => {
     const label = await openBoard(a.box).catch(() => prev);
     if (a.reset !== undefined) await emitTo(label, "board:reset", { title: a.reset }).catch(() => {});
+    if (latestAudit) await emitTo(label,"board:diagnostics",latestAudit).catch(()=>{});
     return label;
   });
 }
@@ -154,6 +156,7 @@ async function ask(question: string, deep = false): Promise<void> {
   if (!question) return;
   if (!keySaved) return openSettings("Add your Anthropic API key to start.");
   cancel();
+  latestAudit = "";
   const my = gen;
   const ctl = new AbortController();
   inflight = ctl;
@@ -167,6 +170,7 @@ async function ask(question: string, deep = false): Promise<void> {
   let pendingStart = boards.length > 0;
   if (!pendingStart) applyBox(deep ? router.keep() : router.start("…"));
   toBox("board:status", { text: deep ? "thinking deeper…" : "thinking…", kind: "thinking" });
+  if(inApp()) for(const label of ["board","board-2","board-3"]) void emitTo(label,"board:diagnostics","").catch(()=>{});
 
   const c = new Choreographer(
     speaker,
@@ -188,8 +192,9 @@ async function ask(question: string, deep = false): Promise<void> {
 
   let first = true;
   try {
+    const request = buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boards });
     const res = await runAnswer({
-      body: buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boards }),
+      body: request,
       frames: watching,
       stream: askStream,
       signal: ctl.signal,
@@ -220,8 +225,16 @@ async function ask(question: string, deep = false): Promise<void> {
     if (my !== gen) return;
     c.finish();
     memory.addExchange(question, res.raw);
-    const t = res.firstMs !== null ? `${(res.firstMs / 1000).toFixed(1)}s to first line` : "";
+    const t = res.visual.firstDrawMs !== null ? `${(res.visual.firstDrawMs / 1000).toFixed(1)}s to DRAW` : "No DRAW received";
     toBox("board:status", { text: t, kind: "done" });
+    const effort=(request.output_config as {effort?:string}|undefined)?.effort??"default";
+    const audit=answerDiagnostics(res,request.model,effort);
+    latestAudit=audit;
+    // Queue with resets. Later ZOOM events also receive latestAudit in applyBox.
+    if(inApp()) boxChain=boxChain.then(async current=>{
+      if(my===gen) await Promise.all(["board","board-2","board-3"].map(label=>emitTo(label,"board:diagnostics",audit).catch(()=>{})));
+      return current;
+    });
     setDeeper(true);
     if (!speaker.speaking) {
       setOrb("idle");

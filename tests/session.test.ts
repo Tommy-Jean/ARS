@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { runAnswer, type StreamFn } from "../src/session";
+import { answerDiagnostics, runAnswer, type StreamFn } from "../src/session";
 import type { Cmd } from "../src/protocol";
 
 function fakeStream(chunks: string[], opts: { thinking?: boolean; fail?: Error } = {}): StreamFn {
@@ -37,6 +37,28 @@ describe("runAnswer", () => {
       stream: fakeStream(["SAY a\n", "SAY b\n"]), onCmd: () => {},
     });
     expect(res.firstMs).toBe(250);
+  });
+
+  it("distinguishes arrival of a visual from the first line and counts rejected DRAWs and scene parts", async () => {
+    let time=0;
+    const res=await runAnswer({
+      body:{},frames:false,now:()=>time+=100,onCmd:()=>{},
+      stream:fakeStream([
+        'TITLE Blimp\nSAY Air provides lift.\n',
+        'DRAW {"k":"scene3d","area":[30,30,900,500],"objects":[{"type":"ellipsoid","size":[8,3,3]},{"type":"not-supported"}]}\n',
+        'DRAW {invalid}\nDRAW {"k":"text","p":[80,100],"t":"Lift"}\n'
+      ])
+    });
+    expect(res.firstMs).toBe(100);
+    expect(res.visual.firstDrawMs).toBe(200);
+    expect(res.visual.firstRichMs).toBe(300);
+    expect(res.visual.kinds).toEqual({scene3d:1,text:1});
+    expect(res.visual.sceneParts).toBe(1);
+    expect(res.visual.droppedSceneParts).toBe(1);
+    expect(res.visual.rejectedDraws).toBe(1);
+    expect(answerDiagnostics(res,"haiku","high")).toContain("Model: haiku · high effort");
+    expect(answerDiagnostics(res,"haiku","high")).toContain("Rejected DRAW lines: 1");
+    expect(res.raw).not.toContain("{invalid}");
   });
 
   it("errors when the model sends nothing usable", async () => {

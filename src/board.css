@@ -69,3 +69,7 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .scene-motion-controls button:first-child { background:#ff9a2e;color:#201204;border-color:#ff9a2e;font-weight:650; }
 .scene-motion-controls button:focus-visible,.scene-motion-controls select:focus-visible{outline:2px solid #ff9a2e;outline-offset:2px;}
 .scene-time { margin-left:auto;font-variant-numeric:tabular-nums; }
+
+.visual-stats { color:#e8bd91;border-color:#654626;font-size:11px;white-space:nowrap; }
+.visual-details { position:absolute;z-index:100;top:43px;right:8px;left:8px;max-height:80%;overflow:auto;white-space:pre-wrap;background:#15110e;border:1px solid #77512e;border-radius:8px;padding:14px;color:#ffe8cf;font:12px/1.65 var(--mono);box-shadow:0 8px 24px #0009;user-select:text; }
+.visual-details[hidden],.visual-stats[hidden]{display:none;}

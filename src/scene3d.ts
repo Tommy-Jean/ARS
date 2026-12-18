@@ -83,6 +83,10 @@ function build(o: Obj3): THREE.Object3D | null {
     case "loft": obj=new THREE.Mesh(loftGeometry(o.sections!),mat);break;
     case "sweep": obj=new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(o.pts!.map(p=>vec(p))),Math.min(128,o.pts!.length*8),o.r??.1,12,false),mat);break;
     case "sphere": obj = new THREE.Mesh(new THREE.SphereGeometry(o.r ?? 0.5, 40, 28), mat); break;
+    case "ellipsoid": {
+      const [w,h,d]=o.size!;const g=new THREE.SphereGeometry(0.5,48,32);g.scale(w,h,d);
+      obj=new THREE.Mesh(g,mat);break;
+    }
     case "box": obj = new THREE.Mesh(new THREE.BoxGeometry(...(o.size ?? [1, 1, 1])), mat); break;
     case "cylinder": obj = new THREE.Mesh(new THREE.CylinderGeometry(o.r ?? 0.5, o.r ?? 0.5, o.h ?? 1, 40), mat); break;
     case "cone": obj = new THREE.Mesh(new THREE.ConeGeometry(o.r ?? 0.5, o.h ?? 1, 40), mat); break;

@@ -16,6 +16,22 @@ describe("buildRequest", () => {
     expect(r.messages.at(-1)).toEqual({ role: "user", content: "what is a mutex" });
   });
 
+  it("uses the same Haiku with high effort and adaptive thinking for physical explanations", () => {
+    for(const question of ["explain how a blimp works","how does a turbine work?","show me a water molecule","comment fonctionne un moteur?"]){
+      const r=buildRequest({question,history:[],settings,deep:false});
+      expect(r.model).toBe(FAST_MODEL);
+      expect(r.output_config).toEqual({effort:"high"});
+      expect(r).not.toHaveProperty("thinking");
+      expect(r.max_tokens).toBe(10000);
+      expect(systemText(r)).toContain("VISUAL QUALITY CONTRACT");
+      expect(systemText(r)).toContain("ellipsoid");
+      expect(systemText(r)).toContain("not just what they are called");
+    }
+    const fact=buildRequest({question:"how many days in a week?",history:[],settings,deep:false});
+    expect(fact.output_config).toEqual({effort:"low"});
+    expect(fact.thinking).toEqual({type:"disabled"});
+  });
+
   it("deep answers use Sonnet 5.5 with adaptive thinking (no thinking field) and high effort", () => {
     const r = buildRequest({ question: DEEPER_PROMPT, history: [], settings, deep: true });
     expect(DEEP_MODEL).toBe("claude-sonnet-5-5");

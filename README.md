@@ -30,7 +30,7 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
 - **Sub-concepts get their own window**: ZOOM opens explanation box 2 or 3, BACK returns to the overview.
 - **Memory**: the conversation is kept across restarts (↺ starts a new topic); facts you ask ARS to remember are
   kept as notes (Settings shows and forgets them).
-- **Fast first answer**: Claude Haiku 5.5, thinking off, low effort. ✦ Go deeper: Sonnet 5.5 with thinking.
+- **Adaptive visual effort**: Claude Haiku 5.5 handles quick facts with low effort and thinking off; explicit explanation/visual requests use high effort and adaptive thinking with a larger token budget. ✦ Go deeper: Sonnet 5.5. Stats on the explanation board shows actual model, effort, command-receipt times, accepted/rejected drawings and per-board renderer skips. Complex questions may take longer and use more tokens.
 - **Voice**: Kokoro-82M on your PC, run natively in Rust (George, Fable, Emma, Heart). Falls back to Windows voices.
 - **Ears**: Moonshine on your PC, with a voice-activity detector. "Hey ARS" is matched on short local
   transcripts; audio never leaves the PC. Say "Hey ARS, what is…" in one breath, or pause after "Hey ARS".

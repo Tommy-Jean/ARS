@@ -1,6 +1,6 @@
 // This adapter is bundled ONLY into the standalone playground, never the Windows app.
 import css from "../src/board.css?inline";
-import { boardBusy, play, resetBoard, setStatus } from "../src/board";
+import { boardBusy, play, receiveAudit, resetBoard, setStatus } from "../src/board";
 import { parseLine, type DrawCmd } from "../src/protocol";
 import { isDraw } from "./lesson";
 
@@ -14,6 +14,7 @@ window.addEventListener("message", async (event) => {
   if (typeof id !== "number") return;
   try {
     if (type === "reset") resetBoard(typeof title === "string" ? title.slice(0, 120) : "ARS");
+    else if(type==="diagnostics") receiveAudit(typeof event.data.text==="string"?event.data.text.slice(0,2000):"");
     else if (type === "draw") {
       if (!Array.isArray(lines) || typeof ms !== "number" || !Number.isFinite(ms)) throw new Error("Invalid batch");
       // Validate each command in the isolated frame as well as the editor.

@@ -92,6 +92,18 @@ try {
     if (sample === 2) assert.ok(await iframe(1).locator("#canvas").evaluate(() => window.__arsImageDraws > 0), "MathJax must render actual formula images");
     if (process.env.PLAYGROUND_SCREENSHOTS) await page.screenshot({path: process.env.PLAYGROUND_SCREENSHOTS + `/sample-${sample}.png`});
   }
+  // Test a new transparent ellipsoid and the same diagnostics panel used in the desktop app.
+  await page.locator("#source").fill('TITLE Rounded cutaway\nSAY A transparent shell.\nDRAW {"k":"scene3d","area":[25,25,950,550],"spin":false,"objects":[{"type":"ellipsoid","size":[8,3,3],"finish":"glass","opacity":0.25,"c":"blue"},{"type":"ellipsoid","p":[-1.5,-0.3,0],"size":[2.4,1.6,1.6],"c":"amber"},{"type":"ellipsoid","p":[1.5,-0.3,0],"size":[2.4,1.6,1.6],"c":"amber"},{"type":"arrow","from":[0,1.5,0],"to":[0,3,0],"c":"green"}]}');
+  await page.locator("#all").click();
+  await complete();
+  assert.equal(await iframe(1).locator(".scene3d canvas").count(), 1);
+  await page.locator('iframe[title="ARS explanation box 1"]').evaluate(frame=>frame.contentWindow.postMessage({source:"ars-playground",type:"diagnostics",id:99,text:"Model: Haiku · high effort\nFirst DRAW: 2.1s\nAccepted draw commands: scene3d ×1"},"*"));
+  await iframe(1).getByRole("button",{name:"Stats",exact:true}).click();
+  assert.match(await iframe(1).locator("#visual-details").textContent(), /high effort/);
+  assert.match(await iframe(1).locator("#visual-details").textContent(), /0 skipped/);
+  if(process.env.PLAYGROUND_SCREENSHOTS)await page.screenshot({path:process.env.PLAYGROUND_SCREENSHOTS+"/diagnostics.png"});
+  await iframe(1).getByRole("button",{name:"Stats",exact:true}).click();
+  if(process.env.PLAYGROUND_SCREENSHOTS)await page.screenshot({path:process.env.PLAYGROUND_SCREENSHOTS+"/ellipsoid.png"});
   // Editing and diagnostics: invalid lines are skipped, valid drawing lines still work.
   await page.locator("#source").fill('TITLE Custom\nSAY A test drawing.\nDRAW {"k":"circle","p":[500,300,120],"fill":true}\nDRAW {oops}');
   assert.match(await page.locator("#validation").textContent(), /1 rejected/);

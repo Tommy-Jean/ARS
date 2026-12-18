@@ -510,9 +510,11 @@ function drawPrim(p: Prim, f: number): Pt | null {
 
 /** One broken element must never stop the board. */
 function safeDraw(p: Prim, f: number): Pt | null {
+  if(failedPrims.has(p)) return null;
   try {
     return drawPrim(p, f);
   } catch (e) {
+    failedPrims.add(p);recordRenderSkip();
     console.warn("ARS board: skipped an element", e);
     return null;
   }
@@ -562,6 +564,7 @@ async function next(): Promise<void> {
   const prims = await j.prims.catch(() => [] as Prim[]);
   if (started !== generation) return; // a reset invalidated this asynchronous job
   loading = false;
+  if (!prims.length && j.cmd.k !== "clear") recordRenderSkip();
   if (j.cmd.k === "clear") {
     done = [];
     clearScenes();
@@ -600,6 +603,17 @@ const titleEl = $("title");
 const statusEl = $("status");
 const dot = $("dot");
 const deeper = $<HTMLButtonElement>("deeper");
+const stats = $<HTMLButtonElement>("visual-stats"), details = $("visual-details");
+let answerAudit = "", renderSkips = 0;
+let failedPrims = new WeakSet<Prim>();
+function refreshAudit(): void {
+  stats.hidden = !answerAudit;
+  if (!answerAudit) { details.hidden = true; stats.setAttribute("aria-expanded","false"); }
+  details.textContent = answerAudit + "\nThis board: "+renderSkips+" skipped rendering commands/elements.";
+}
+function recordRenderSkip(): void { renderSkips++; refreshAudit(); }
+export function receiveAudit(text:string): void { answerAudit=text; refreshAudit(); }
+stats.addEventListener("click",()=>{details.hidden=!details.hidden;stats.setAttribute("aria-expanded",String(!details.hidden));});
 
 export function setStatus(text: string, kind: "thinking" | "live" | "done" | "error" | "" = ""): void {
   statusEl.textContent = text;
@@ -613,6 +627,7 @@ export function boardBusy(): boolean {
 
 export function resetBoard(title = "…"): void {
   generation++;
+  renderSkips=0;failedPrims=new WeakSet<Prim>();receiveAudit("");
   clearScenes();
   done = [];
   jobs = [];
@@ -644,6 +659,7 @@ if (inApp()) {
   void me.listen<{ text: string; kind?: "thinking" | "live" | "done" | "error" }>("board:status", (e) =>
     setStatus(e.payload.text, e.payload.kind ?? ""),
   );
+  void me.listen<string>("board:diagnostics", (e)=>receiveAudit(e.payload));
   void me.listen<{ available: boolean; running: boolean }>("board:deep", (e) => {
     deeper.hidden = !e.payload.available && !e.payload.running;
     deeper.disabled = e.payload.running;
