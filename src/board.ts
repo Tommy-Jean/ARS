@@ -5,12 +5,13 @@ import { emit } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { icons } from "lucide";
 import tex2svgUrl from "tex2svg-webworker/dist/tex2svg.js?url";
-import { BOARD_H, BOARD_W, type Color, type DrawCmd, type Pt } from "./protocol";
+import { BOARD_H, BOARD_W, type Color, type DrawCmd, type SimulationCmd, type Pt } from "./protocol";
 import { durationMs, partialPolyline, planBatch, polylineLength, roundRectPoints, shapePoints } from "./draw";
 import { layoutGraph } from "./layout";
 import { samplePlot } from "./plot";
-import { hideBoard } from "./bridge";
+import { hideBoard, inApp } from "./bridge";
 import { Scene3D } from "./scene3d";
+import { Simulation3D } from "./simulation3d";
 import { cleanSvg } from "./svgclean";
 
 const INK: Record<Color, string> = {
@@ -25,6 +26,7 @@ type Prim = (
   | { t: "fill"; path: Pt[]; c: Color; alpha: number }
   | { t: "text"; x: number; y: number; s: string; c: Color; size: number; align?: CanvasTextAlign; bg?: boolean }
   | { t: "image"; img: CanvasImageSource; x: number; y: number; w: number; h: number; fade?: boolean }
+  | { t: "simulation"; cmd: SimulationCmd; activated: boolean }
   | { t: "three"; s3: Scene3D; area: [number, number, number, number] }
 ) & { wt?: number };
 
@@ -103,7 +105,21 @@ let texWorker: Worker | null = null;
 const texWaiting = new Map<string, ((svg: string) => void)[]>();
 function texToSvg(formula: string): Promise<string> {
   if (!texWorker) {
-    texWorker = new Worker(tex2svgUrl);
+    // Vite inlines the worker in the portable playground. Data-URL workers are
+    // not consistently supported inside sandboxed file:// frames; an in-memory
+    // blob works without an external script or network permission.
+    if (tex2svgUrl.startsWith("data:")) {
+      const comma = tex2svgUrl.indexOf(",");
+      const metadata = tex2svgUrl.slice(0, comma);
+      const payload = tex2svgUrl.slice(comma + 1);
+      const bytes = metadata.endsWith(";base64")
+        ? Uint8Array.from(atob(payload), c => c.charCodeAt(0))
+        : new TextEncoder().encode(decodeURIComponent(payload));
+      const url = URL.createObjectURL(new Blob([bytes], { type: "text/javascript" }));
+      texWorker = new Worker(url);
+      texWorker.addEventListener("message", () => URL.revokeObjectURL(url), { once: true });
+      texWorker.addEventListener("error", () => URL.revokeObjectURL(url), { once: true });
+    } else texWorker = new Worker(tex2svgUrl);
     texWorker.onmessage = (e: MessageEvent<{ formula: string; svg: string }>) => {
       const list = texWaiting.get(e.data.formula) ?? [];
       texWaiting.delete(e.data.formula);
@@ -217,7 +233,7 @@ async function illustration(src: string, area: [number, number, number, number])
 }
 
 // --- 3D scenes: live WebGL views laid over the board -----------------------------------------------
-const scenes: { s3: Scene3D; area: [number, number, number, number] }[] = [];
+const scenes: { s3: Scene3D | Simulation3D; area: [number, number, number, number] }[] = [];
 function placeScenes(): void {
   const dpr = window.devicePixelRatio || 1;
   for (const { s3, area } of scenes) {
@@ -247,6 +263,7 @@ const fmt = (v: number) => (Math.abs(v) >= 1000 || (Math.abs(v) < 0.01 && v !== 
 
 async function compile(c: DrawCmd): Promise<Prim[]> {
   switch (c.k) {
+    case "screen": // desktop marks never belong on boards
     case "clear":
       return [];
     case "text":
@@ -279,13 +296,12 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
     }
     case "math":
       return mathPrims(c.tex, c.p[0], c.p[1], c.s, c.c);
+    case "sim": return [{ t: "simulation", cmd: c, activated: false, wt: 300 }];
     case "scene3d": {
-      const s3 = new Scene3D(c.objects, c.camera, c.spin);
+      const s3 = new Scene3D(c.objects, c.camera, c.spin, c.groups);
       s3.reveal(0);
-      scenes.push({ s3, area: c.area });
-      while (scenes.length > 3) scenes.shift()!.s3.dispose(); // WebGL contexts are limited
-      stage.appendChild(s3.el);
-      placeScenes();
+      // Compile detached. Keep the preliminary sketch visible until this geometry
+      // has actually been constructed successfully.
       return [{ t: "three", s3, area: c.area }];
     }
     case "svg":
@@ -365,11 +381,12 @@ const canvas = $<HTMLCanvasElement>("canvas");
 const ctx = canvas.getContext("2d")!;
 const stage = $("stage");
 
-type Job = { cmd: DrawCmd; dur: number; prims: Promise<Prim[]> };
+type Job = { cmd: DrawCmd; dur: number; prims?: Promise<Prim[]> };
 let done: Prim[][] = [];
 let jobs: Job[] = [];
 let cur: { prims: Prim[]; total: number; t0: number; dur: number; clear: boolean } | null = null;
 let loading = false;
+let generation = 0;
 let raf = 0;
 let view = { k: 1, ox: 0, oy: 0 };
 
@@ -451,6 +468,21 @@ function drawPrim(p: Prim, f: number): Pt | null {
     ctx.textAlign = "start";
     return [p.x + ctx.measureText(shown).width, p.y - p.size * 0.35];
   }
+  if (p.t === "simulation") {
+    // Create/update only when this command actually plays, not during asynchronous compilation.
+    if (!p.activated && f > 0) {
+      p.activated = true;
+      const existing = scenes.find(s => s.s3 instanceof Simulation3D && s.s3.el.dataset.preset === p.cmd.preset && s.area.every((n,i) => n === p.cmd.area[i]));
+      if (existing?.s3 instanceof Simulation3D) existing.s3.setCommand(p.cmd);
+      else {
+        const s3 = new Simulation3D(p.cmd);
+        scenes.push({ s3, area: p.cmd.area });
+        while (scenes.length > 3) scenes.shift()!.s3.dispose();
+        stage.appendChild(s3.el); placeScenes();
+      }
+    }
+    return null;
+  }
   if (p.t === "three") {
     p.s3.reveal(f);
     return null;
@@ -477,9 +509,11 @@ function drawPrim(p: Prim, f: number): Pt | null {
 
 /** One broken element must never stop the board. */
 function safeDraw(p: Prim, f: number): Pt | null {
+  if(failedPrims.has(p)) return null;
   try {
     return drawPrim(p, f);
   } catch (e) {
+    failedPrims.add(p);recordRenderSkip();
     console.warn("ARS board: skipped an element", e);
     return null;
   }
@@ -525,11 +559,24 @@ async function next(): Promise<void> {
   if (cur || loading || !jobs.length) return;
   const j = jobs.shift()!;
   loading = true;
-  const prims = await j.prims.catch(() => [] as Prim[]);
+  const started = generation;
+  const prims = await (j.prims ?? compile(j.cmd)).catch(() => [] as Prim[]);
+  if (started !== generation) {
+    for (const p of prims) if (p.t === "three") p.s3.dispose();
+    return; // a reset invalidated this asynchronous job
+  }
   loading = false;
-  if (j.cmd.k === "clear") {
+  if (!prims.length && j.cmd.k !== "clear") recordRenderSkip();
+  if (j.cmd.k === "clear" || (j.cmd.k === "scene3d" && j.cmd.replace && prims.some(p => p.t === "three"))) {
     done = [];
     clearScenes();
+  }
+  for (const p of prims) {
+    if (p.t !== "three") continue;
+    scenes.push({s3:p.s3,area:p.area});
+    while (scenes.length > 3) scenes.shift()!.s3.dispose();
+    stage.appendChild(p.s3.el);
+    placeScenes();
   }
   cur = { prims, total: prims.reduce((a, p) => a + weight(p), 0) || 1, t0: performance.now(), dur: j.dur, clear: j.cmd.k === "clear" };
   kick();
@@ -551,12 +598,13 @@ function kick(): void {
 }
 
 /** Queue a sentence's shapes to be drawn across `ms`. If the pen is behind, catch up first. */
-function play(cmds: DrawCmd[], ms: number): void {
+export function play(cmds: DrawCmd[], ms: number): void {
   if (jobs.length) jobs = jobs.map((j) => ({ ...j, dur: Math.min(j.dur, 120) }));
   if (cur) cur.dur = Math.min(cur.dur, performance.now() - cur.t0 + 150);
   const durs = planBatch(cmds, ms);
-  // Start compiling now (formulas take a moment), draw in order.
-  cmds.forEach((cmd, i) => jobs.push({ cmd, dur: durs[i] ?? durationMs(cmd), prims: compile(cmd) }));
+  // Eagerly compile lightweight jobs; defer WebGL creation to playback so the
+  // previous sketch stays visible and cancelling cannot leak unattached contexts.
+  cmds.forEach((cmd, i) => jobs.push({ cmd, dur: durs[i] ?? durationMs(cmd), prims: cmd.k === "scene3d" ? undefined : compile(cmd) }));
   void next();
 }
 
@@ -565,46 +613,68 @@ const titleEl = $("title");
 const statusEl = $("status");
 const dot = $("dot");
 const deeper = $<HTMLButtonElement>("deeper");
+const stats = $<HTMLButtonElement>("visual-stats"), details = $("visual-details");
+let answerAudit = "", renderSkips = 0;
+let failedPrims = new WeakSet<Prim>();
+function refreshAudit(): void {
+  stats.hidden = !answerAudit;
+  if (!answerAudit) { details.hidden = true; stats.setAttribute("aria-expanded","false"); }
+  details.textContent = answerAudit + "\nThis board: "+renderSkips+" skipped rendering commands/elements.";
+}
+function recordRenderSkip(): void { renderSkips++; refreshAudit(); }
+export function receiveAudit(text:string): void { answerAudit=text; refreshAudit(); }
+stats.addEventListener("click",()=>{details.hidden=!details.hidden;stats.setAttribute("aria-expanded",String(!details.hidden));});
 
-function setStatus(text: string, kind: "thinking" | "live" | "done" | "error" | "" = ""): void {
+export function setStatus(text: string, kind: "thinking" | "live" | "done" | "error" | "" = ""): void {
   statusEl.textContent = text;
   dot.className = `dot ${kind}`;
 }
 
-deeper.addEventListener("click", () => void emit("ars:deeper"));
-$("close").addEventListener("click", () => {
-  void emit("ars:board-closed", me.label);
-  // Box 1 closes the whole explanation; boxes 2 and 3 close just themselves. Hide directly,
-  // and fall back to the app command.
-  const w = getCurrentWebviewWindow();
-  if (w.label === "board") void hideBoard().catch(() => w.hide().catch(() => {}));
-  else void w.hide().catch(() => hideBoard().catch(() => {}));
-});
-window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") void emit("ars:cancel");
-});
+/** The browser-only playground uses the same queue and drawing renderer as the desktop. */
+export function boardBusy(): boolean {
+  return loading || cur !== null || jobs.length > 0;
+}
 
-// --- events from the orb (sent to this window only) ----------------------------------------------
-const me = getCurrentWebviewWindow();
-void me.listen<{ title?: string }>("board:reset", (e) => {
+export function resetBoard(title = "…"): void {
+  generation++;
+  renderSkips=0;failedPrims=new WeakSet<Prim>();receiveAudit("");
   clearScenes();
   done = [];
   jobs = [];
   cur = null;
-  titleEl.textContent = e.payload.title || "…";
+  loading = false;
+  if (raf) cancelAnimationFrame(raf);
+  raf = 0;
+  titleEl.textContent = title;
   deeper.hidden = true;
   setStatus("");
   render(performance.now());
-});
-void me.listen<string>("board:title", (e) => (titleEl.textContent = e.payload));
-void me.listen<{ cmds: DrawCmd[]; ms: number }>("board:play", (e) => play(e.payload.cmds, e.payload.ms));
-void me.listen<{ text: string; kind?: "thinking" | "live" | "done" | "error" }>("board:status", (e) =>
-  setStatus(e.payload.text, e.payload.kind ?? ""),
-);
-void me.listen<{ available: boolean; running: boolean }>("board:deep", (e) => {
-  deeper.hidden = !e.payload.available && !e.payload.running;
-  deeper.disabled = e.payload.running;
-  deeper.textContent = e.payload.running ? "✦ Thinking deeper…" : "✦ Go deeper";
-});
+}
+
+// Native app event wiring. A normal browser has no Tauri bridge.
+if (inApp()) {
+  const me = getCurrentWebviewWindow();
+  deeper.addEventListener("click", () => void emit("ars:deeper"));
+  $("close").addEventListener("click", () => {
+    void emit("ars:board-closed", me.label);
+    if (me.label === "board") void hideBoard().catch(() => me.hide().catch(() => {}));
+    else void me.hide().catch(() => hideBoard().catch(() => {}));
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") void emit("ars:cancel");
+  });
+  void me.listen<{ title?: string }>("board:reset", (e) => resetBoard(e.payload.title || "…"));
+  void me.listen<string>("board:title", (e) => (titleEl.textContent = e.payload));
+  void me.listen<{ cmds: DrawCmd[]; ms: number }>("board:play", (e) => play(e.payload.cmds, e.payload.ms));
+  void me.listen<{ text: string; kind?: "thinking" | "live" | "done" | "error" }>("board:status", (e) =>
+    setStatus(e.payload.text, e.payload.kind ?? ""),
+  );
+  void me.listen<string>("board:diagnostics", (e)=>receiveAudit(e.payload));
+  void me.listen<{ available: boolean; running: boolean }>("board:deep", (e) => {
+    deeper.hidden = !e.payload.available && !e.payload.running;
+    deeper.disabled = e.payload.running;
+    deeper.textContent = e.payload.running ? "✦ Thinking deeper…" : "✦ Go deeper";
+  });
+}
 
 fit();

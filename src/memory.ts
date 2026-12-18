@@ -13,7 +13,7 @@ type Saved = { history: Turn[]; notes: string[] };
 
 /** Older answers keep what was said and the structure, not every drawing coordinate. */
 const compact = (raw: string) =>
-  raw.split("\n").filter((l) => /^(TITLE|SAY|PAGE|ZOOM|BACK)\b/.test(l)).join("\n");
+  raw.split("\n").filter((l) => /^(TITLE|KEEP|SAY|PAGE|ZOOM|FOCUS|BACK)\b/.test(l)).join("\n");
 
 export class Memory {
   private data: Saved;

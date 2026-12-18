@@ -3,6 +3,8 @@
 // Everything is treated as untrusted: drawings are clamped and whitelisted, and
 // rendered on a canvas (no HTML or SVG from the model ever reaches the page).
 
+import { bounded3, groupId, parseGroups, parseRepeat, parseSections, type Group3, type Repeat3, type Section3 } from "./motion3d";
+
 export const BOARD_W = 1000;
 export const BOARD_H = 600;
 export const COLORS = ["orange", "amber", "red", "blue", "green", "white", "dim"] as const;
@@ -14,16 +16,27 @@ export type Area = [number, number, number, number];
 export type GraphNode = { id: string; t: string; c: Color; icon?: string };
 export type GraphEdge = { from: string; to: string; t?: string };
 export type V3 = [number, number, number];
+export const ENGINE_PHASES = ["intake", "compression", "power", "exhaust"] as const;
+export type EnginePhase = typeof ENGINE_PHASES[number];
+export type Finish = "matte" | "metal" | "gloss" | "glass";
+export type SimulationCmd =
+  | { k: "sim"; preset: "engine"; area: Area; phase: EnginePhase | "cycle" }
+  | { k: "sim"; preset: "pendulum"; area: Area; length: number; gravity: number };
 export type Obj3 = {
-  type: "sphere" | "box" | "cylinder" | "cone" | "torus" | "bond" | "arrow" | "line" | "orbit" | "helix" | "surface" | "label" | "plane";
+  type: "sphere" | "ellipsoid" | "box" | "cylinder" | "cone" | "torus" | "bond" | "arrow" | "line" | "orbit" | "helix" | "surface" | "label" | "plane" | "tube" | "loft" | "sweep" | "flow";
   c: Color;
+  finish?: Finish; inner?: number; arc?: number; hex?: string; group?: string; repeat?: Repeat3; sections?: Section3[]; count?: number; period?: number;
   p?: V3; r?: number; h?: number; size?: V3; tube?: number; from?: V3; to?: V3; pts?: V3[]; turns?: number;
   f?: string; x?: [number, number]; y?: [number, number]; t?: string; opacity?: number; wire?: boolean; rot?: V3;
 };
+export type ScreenMark = { k: "screen"; shape: "circle" | "arrow"; p: Area; c: Color };
 export type Cmd =
+  | ScreenMark
+  | { k: "focus"; box: 1 | 2 | 3 }
+  | SimulationCmd
   | { k: "title"; t: string }
   | { k: "keep" }
-  | { k: "scene3d"; area: Area; objects: Obj3[]; camera?: V3; spin: boolean }
+  | { k: "scene3d"; area: Area; objects: Obj3[]; groups?: Group3[]; camera?: V3; spin: boolean; replace?: true }
   | { k: "svg"; area: Area; svg: string }
   | { k: "say"; t: string }
   | { k: "page"; t: string }
@@ -45,10 +58,10 @@ export type Cmd =
   | { k: "clear" };
 
 /** Commands that are not drawn but steer the session. */
-export type SceneCmd = Extract<Cmd, { k: "page" } | { k: "zoom" } | { k: "back" }>;
+export type SceneCmd = Extract<Cmd, { k: "page" } | { k: "zoom" } | { k: "back" } | { k: "focus" }>;
 export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "keep" } | { k: "say" } | { k: "note" } | SceneCmd>;
 
-export const isScene = (c: Cmd): c is SceneCmd => c.k === "page" || c.k === "zoom" || c.k === "back";
+export const isScene = (c: Cmd): c is SceneCmd => c.k === "page" || c.k === "zoom" || c.k === "back" || c.k === "focus";
 
 /** Collects streamed text and hands back complete lines only. */
 export class LineSplitter {
@@ -78,13 +91,14 @@ const clean = (s: unknown, max: number) =>
   typeof s === "string" ? s.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "";
 
 export function parseLine(line: string): Cmd | null {
-  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|BACK|NOTE|KEEP)\b\s*:?\s*(.*)$/i.exec(line);
+  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|FOCUS|BACK|NOTE|KEEP)\b\s*:?\s*(.*)$/i.exec(line);
   if (!m) return null;
   const kind = m[1].toUpperCase();
   const rest = m[2].trim();
   if (kind === "TITLE") return rest ? { k: "title", t: clean(rest, 120) } : null;
   if (kind === "PAGE") return { k: "page", t: clean(rest, 120) };
   if (kind === "ZOOM") return { k: "zoom", t: clean(rest, 120) };
+  if (kind === "FOCUS") return /^[123]$/.test(rest) ? { k: "focus", box: Number(rest) as 1 | 2 | 3 } : null;
   if (kind === "BACK") return { k: "back" };
   if (kind === "KEEP") return { k: "keep" };
   if (kind === "NOTE") return rest ? { k: "note", t: clean(rest, 200) } : null;
@@ -102,6 +116,13 @@ export function parseLine(line: string): Cmd | null {
   const fill = o.fill === true ? { fill: true as const } : {};
   const dash = o.dash === true ? { dash: true as const } : {};
   switch (o.k) {
+    case "screen": {
+      if (o.shape !== "circle" && o.shape !== "arrow") return null;
+      if (p.length !== 4 || !p.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1000)) return null;
+      const a = p as Area;
+      if (o.shape === "circle" && (a[2] < 5 || a[3] < 5 || a[0] + a[2] > 1000 || a[1] + a[3] > 1000)) return null;
+      return {k:"screen",shape:o.shape,p:a,c:color(o.c,"orange")};
+    }
     case "line":
     case "arrow":
       if (p.length < 4) return null;
@@ -128,6 +149,17 @@ export function parseLine(line: string): Cmd | null {
       return { k: "page", t: clean(o.t, 120) } as Cmd;
     case "graph":
       return parseGraph(o);
+    case "sim": {
+      const area = parseArea(o.area);
+      if (!area || area[2] < 480 || area[3] < 300 || area[0] < 0 || area[1] < 0 || area[0] + area[2] > BOARD_W || area[1] + area[3] > BOARD_H) return null;
+      if (o.preset === "engine") {
+        const phase = o.phase ?? "cycle";
+        if (phase !== "cycle" && !ENGINE_PHASES.includes(phase as EnginePhase)) return null;
+        return { k: "sim", preset: "engine", area, phase: phase as EnginePhase | "cycle" };
+      }
+      if (o.preset === "pendulum") return { k: "sim", preset: "pendulum", area, length: num(o.length, 0.5, 3, 1.5), gravity: num(o.gravity, 1.6, 20, 9.8) };
+      return null;
+    }
     case "scene3d":
       return parseScene3d(o);
     case "svg": {
@@ -228,35 +260,48 @@ function parseGraph(o: Record<string, unknown>): Cmd | null {
   return { k: "graph", area, dir: o.dir === "TB" ? "TB" : "LR", nodes, edges };
 }
 
-const TYPES3 = new Set(["sphere", "box", "cylinder", "cone", "torus", "bond", "arrow", "line", "orbit", "helix", "surface", "label", "plane"]);
-const c3 = (v: unknown) => num(v, -50, 50, 0);
+const TYPES3 = new Set(["sphere", "ellipsoid", "box", "cylinder", "cone", "torus", "bond", "arrow", "line", "orbit", "helix", "surface", "label", "plane", "tube", "loft", "sweep", "flow"]);
+const c3 = (v: unknown) => bounded3(v, -50, 50, 0);
 const v3 = (v: unknown): V3 | undefined => (Array.isArray(v) && v.length >= 3 ? [c3(v[0]), c3(v[1]), c3(v[2])] : undefined);
 
 function parseScene3d(o: Record<string, unknown>): Cmd | null {
   const area = parseArea(o.area);
   const objects: Obj3[] = [];
-  for (const raw of Array.isArray(o.objects) ? (o.objects as unknown[]) : []) {
+  const groups = parseGroups(o.groups), ids = new Set(groups.map(g => g.id));
+  let expanded = 0;
+  for (const raw of Array.isArray(o.objects) ? (o.objects as unknown[]).slice(0, 120) : []) {
     if (!raw || typeof raw !== "object") continue;
     const r = raw as Record<string, unknown>;
     if (typeof r.type !== "string" || !TYPES3.has(r.type)) continue;
     const ob: Obj3 = { type: r.type as Obj3["type"], c: color(r.c, "orange") };
+    if (typeof r.hex === "string" && /^#[0-9a-f]{6}$/i.test(r.hex)) ob.hex = r.hex;
+    const group = groupId(r.group);
+    if (r.group !== undefined && (!group || !ids.has(group))) continue;
+    if (group) ob.group = group;
     const p = v3(r.p);
     if (p) ob.p = p;
-    if (typeof r.r === "number") ob.r = num(r.r, 0.01, 30);
-    if (typeof r.h === "number") ob.h = num(r.h, 0.01, 60);
-    if (typeof r.tube === "number") ob.tube = num(r.tube, 0.01, 10);
+    if (typeof r.r === "number") ob.r = bounded3(r.r, 0.01, 30);
+    if (typeof r.h === "number") ob.h = bounded3(r.h, 0.01, 60);
+    if (typeof r.tube === "number") ob.tube = bounded3(r.tube, 0.01, 10);
     if (typeof r.turns === "number") ob.turns = num(r.turns, 0.25, 20);
     if (typeof r.opacity === "number") ob.opacity = num(r.opacity, 0.1, 1);
     if (r.wire === true) ob.wire = true;
     const size = v3(r.size);
     if (size) ob.size = size.map((x) => Math.max(0.01, Math.abs(x))) as V3;
+    if (r.type === "ellipsoid" && !size) continue;
+    if (["matte", "metal", "gloss", "glass"].includes(r.finish as string)) ob.finish = r.finish as Finish;
+    if (ob.type === "tube") {
+      ob.r = Math.max(0.1, ob.r ?? 1);
+      ob.inner = Math.min(ob.r * 0.95, num(r.inner, 0.01, 30, ob.r * 0.72));
+      ob.arc = num(r.arc, 30, 360, 360);
+    }
     const from = v3(r.from);
     const to = v3(r.to);
     if (from) ob.from = from;
     if (to) ob.to = to;
     const rot = Array.isArray(r.rot) && r.rot.length >= 3 ? (r.rot.slice(0, 3).map((x) => num(x, -360, 360)) as V3) : undefined;
     if (rot) ob.rot = rot;
-    if (Array.isArray(r.pts)) ob.pts = (r.pts as unknown[]).map(v3).filter((x): x is V3 => !!x).slice(0, 200);
+    if (Array.isArray(r.pts)) ob.pts = (r.pts as unknown[]).slice(0, 200).map(v3).filter((x): x is V3 => !!x);
     if (typeof r.t === "string") ob.t = clean(r.t, 40);
     if (r.type === "surface") {
       ob.f = typeof r.f === "string" ? r.f.slice(0, 100) : "";
@@ -269,10 +314,26 @@ function parseScene3d(o: Record<string, unknown>): Cmd | null {
     if ((r.type === "bond" || r.type === "arrow") && (!ob.from || !ob.to)) continue;
     if (r.type === "line" && (!ob.pts || ob.pts.length < 2)) continue;
     if (r.type === "label" && !ob.t) continue;
+    if (r.type === "loft") {
+      const sections = parseSections(r.sections); if (!sections) continue;
+      ob.sections = sections;
+    }
+    if (r.type === "sweep" || r.type === "flow") {
+      if (!ob.pts || ob.pts.length < 2 || ob.pts.length > 32 || ob.pts.every(p=>p.every((n,i)=>n===ob.pts![0][i]))) continue;
+      if (r.type === "flow") {
+        ob.r = bounded3(r.r,.02,.3,.065); ob.count = Math.round(bounded3(r.count,2,32,12));
+        ob.period = bounded3(r.period,.25,60,3);
+      } else ob.r = bounded3(r.r,.01,5,.1);
+    }
+    const repeat = r.type==="flow" || r.type==="label" || r.type==="surface" ? undefined : parseRepeat(r.repeat);
+    if (repeat) ob.repeat = repeat;
+    const cost = ob.count ?? ob.repeat?.count ?? 1;
+    if (expanded+cost>160) continue;
+    expanded+=cost;
     objects.push(ob);
     if (objects.length === 60) break;
   }
   if (!area || !objects.length) return null;
   const camera = v3(o.camera);
-  return { k: "scene3d", area, objects, ...(camera ? { camera } : {}), spin: o.spin !== false };
+  return { k: "scene3d", area, objects, ...(camera ? { camera } : {}), ...(groups.length ? { groups } : {}), spin: o.spin !== false, ...(o.replace === true ? { replace: true as const } : {}) };
 }

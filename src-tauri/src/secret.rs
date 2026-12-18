@@ -1,4 +1,4 @@
-//! Where the Anthropic API key lives.
+//! Where the OpenAI API key lives.
 //!
 //! On Windows the key is kept in Credential Manager, under the current Windows
 //! user. It is only ever read by Rust code in this process and is never sent to
@@ -38,7 +38,7 @@ pub struct WinStore;
 #[cfg(windows)]
 impl WinStore {
     fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new("ARS", "anthropic-api-key")
+        keyring::Entry::new("ARS", "openai-api-key")
             .map_err(|e| format!("Couldn't open Windows Credential Manager: {e}"))
     }
 }
@@ -89,6 +89,9 @@ pub fn validate_key(raw: &str) -> Result<String, String> {
     if !key.chars().all(|c| c.is_ascii_graphic()) {
         return Err("That doesn't look like an API key (it contains spaces or unusual characters).".into());
     }
+    if !key.starts_with("sk-") || key.starts_with("sk-ant-") {
+        return Err("Enter an OpenAI API key (not a Claude key).".into());
+    }
     Ok(key.to_string())
 }
 
@@ -98,7 +101,7 @@ mod tests {
 
     #[test]
     fn validate_trims_and_accepts_normal_keys() {
-        assert_eq!(validate_key("  sk-ant-abc_123-XYZ \n").unwrap(), "sk-ant-abc_123-XYZ");
+        assert_eq!(validate_key("  sk-proj-abc_123-XYZ \n").unwrap(), "sk-proj-abc_123-XYZ");
     }
 
     #[test]
@@ -110,20 +113,21 @@ mod tests {
     #[test]
     fn validate_rejects_header_injection_and_control_chars() {
         assert!(validate_key("sk-ant-abc\r\nx-evil: 1").is_err());
-        assert!(validate_key("sk-ant abc").is_err());
-        assert!(validate_key("sk-ant-\u{0}abc").is_err());
-        assert!(validate_key("sk-ant-é").is_err());
+        assert!(validate_key("sk-proj abc").is_err());
+        assert!(validate_key("sk-proj-\u{0}abc").is_err());
+        assert!(validate_key("sk-proj-é").is_err());
     }
 
     #[test]
     fn validate_rejects_huge_input() {
         assert!(validate_key(&"a".repeat(513)).is_err());
-        assert!(validate_key(&"a".repeat(512)).is_ok());
+        assert!(validate_key(&format!("sk-{}", "a".repeat(509))).is_ok());
+        assert!(validate_key("sk-ant-example").is_err());
     }
 
     #[test]
     fn validate_errors_never_echo_the_key() {
-        let secret = "sk-ant-SECRET\r\nboom";
+        let secret = "sk-proj-SECRET\r\nboom";
         let msg = validate_key(secret).unwrap_err();
         assert!(!msg.contains("SECRET"));
     }

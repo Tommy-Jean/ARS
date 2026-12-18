@@ -8,13 +8,14 @@ export interface Voice {
   stop(): void;
 }
 
-type Seg = { draws: DrawCmd[]; startedAt: number | null; ms: number; scenesBefore: SceneCmd[] };
+type Seg = { draws: DrawCmd[]; startedAt: number | null; ended?: boolean; ms: number; scenesBefore: SceneCmd[] };
 
 export class Choreographer {
   private segs: Seg[] = [];
   private live: Seg | null = null;
   private pendingScenes: SceneCmd[] = [];
   private stopped = false;
+  private finished = false;
 
   constructor(
     private voice: Voice,
@@ -43,7 +44,11 @@ export class Choreographer {
       },
       () => {
         if (this.live === seg) this.live = null;
-        if (!this.stopped && this.segs.at(-1) === seg) this.onIdle();
+        seg.ended = true;
+        if (!this.stopped && this.segs.at(-1) === seg) {
+          if (this.finished) this.flushScenes();
+          this.onIdle();
+        }
       },
     );
   }
@@ -69,7 +74,15 @@ export class Choreographer {
   }
 
   /** The stream ended: shapes waiting for a sentence still play with it. */
-  finish(): void {}
+  private flushScenes(): void {
+    for (const sc of this.pendingScenes.splice(0)) this.onScene(sc);
+  }
+
+  finish(): void {
+    this.finished = true;
+    // A final navigation command may have no speech after it (e.g. "go back").
+    if (this.segs.length === 0 || this.segs.at(-1)?.ended) this.flushScenes();
+  }
 
   stop(): void {
     this.stopped = true;

@@ -26,9 +26,9 @@ fn env() -> Result<&'static ort::environment::Environment, String> {
         .map_err(|e| e.clone())
 }
 
-/// Use most cores, but leave room for the rest of the app.
+/// Leave CPU headroom for speech recognition, the orb and the visual renderer.
 fn threads() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(1).clamp(1, 8)
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).clamp(1, 4)
 }
 
 impl Tts {

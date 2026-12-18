@@ -4,17 +4,18 @@ import { emitTo, listen as onEvent } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   askStream, clearApiKey, hasApiKey, hideBoard, hideExtraBoards, inApp, openBoard, quitApp, setApiKey, setBarSize, startWatch,
-  stopWatch,
+  stopWatch, showScreenMarks, clearScreenMarks,
 } from "./bridge";
 import { BoxRouter, type Box, type BoxAction } from "./boxes";
 import { Choreographer } from "./choreo";
 import { Memory } from "./memory";
-import { isScene, type SceneCmd } from "./protocol";
+import { isScene, type SceneCmd, type ScreenMark } from "./protocol";
 import { Mic } from "./mic";
 import { Orb, type OrbMode } from "./orb";
 import { buildRequest, DEEPER_PROMPT } from "./prompt";
-import { runAnswer } from "./session";
-import { DEFAULT_PERSONA, loadSettings, migrateLegacyKey, saveSettings } from "./settings";
+import { answerDiagnostics, runAnswer, type Answer } from "./session";
+import { DEFAULT_PERSONA, loadSettings, discardLegacyKey, saveSettings } from "./settings";
+import { wantsScreen } from "./screen-context";
 import { Speaker, VOICES } from "./speaker";
 import type { Mode } from "./types";
 
@@ -87,6 +88,7 @@ meterLoop();
 // overtaken by the drawings queued after it.
 const router = new BoxRouter();
 let boxChain: Promise<string> = Promise.resolve("board");
+let latestAudit = "";
 
 function toBox(event: string, payload?: unknown): void {
   if (!inApp()) return;
@@ -100,6 +102,7 @@ function applyBox(a: BoxAction): void {
   boxChain = boxChain.then(async (prev) => {
     const label = await openBoard(a.box).catch(() => prev);
     if (a.reset !== undefined) await emitTo(label, "board:reset", { title: a.reset }).catch(() => {});
+    if (latestAudit) await emitTo(label,"board:diagnostics",latestAudit).catch(()=>{});
     return label;
   });
 }
@@ -114,18 +117,20 @@ if (inApp()) {
 
 function scene(sc: SceneCmd): void {
   if (sc.k === "zoom") applyBox(router.zoom(sc.t || "…"));
+  else if (sc.k === "focus") { const a = router.focus(sc.box); if (a) applyBox(a); }
   else if (sc.k === "back") applyBox(router.back());
   else applyBox(router.page(sc.t || "…"));
 }
 
 function setDeeper(available: boolean, running = false): void {
   deeperBtn.disabled = !available || running;
-  deeperBtn.title = running ? "Thinking deeper…" : "Go deeper (Sonnet thinks it through)";
+  deeperBtn.title = running ? "Thinking deeper…" : "Go deeper (" + settings.deepModel + ")";
   toBox("board:deep", { available, running });
 }
 
 function setWatching(on: boolean): void {
   watching = on;
+  if (!on) void clearScreenMarks().catch(() => {});
   eyeBtn.setAttribute("aria-pressed", String(on));
   eyeBtn.title = on ? "Watching your screen. Click to stop." : "Watch my screen";
 }
@@ -147,94 +152,153 @@ function cancel(): void {
   choreo?.stop();
   choreo = null;
   speaker.stop();
+  void clearScreenMarks().catch(() => {});
 }
 
 async function ask(question: string, deep = false): Promise<void> {
   question = question.trim();
   if (!question) return;
-  if (!keySaved) return openSettings("Add your Anthropic API key to start.");
+  if (!keySaved) return openSettings("Add your OpenAI API key to start.");
   cancel();
+  latestAudit = "";
   const my = gen;
+  const requestedAt = performance.now();
+  let firstPlaybackMs: number | null = null;
+  let firstSpokenLine = false;
+  let receivedVisual = false;
+  let firstPlaybackKind: "audio" | "captions" | undefined;
+  let diagnosticResult: { answer: Answer; model: string; effort: string } | null = null;
+  function publishDiagnostics(): void {
+    if (my !== gen || !diagnosticResult) return;
+    const {answer,model,effort} = diagnosticResult;
+    const audit = answerDiagnostics(answer,model,effort,firstPlaybackMs,firstPlaybackKind);
+    latestAudit=audit;
+    if(inApp()) boxChain=boxChain.then(async current=>{
+      if(my===gen) await Promise.all(["board","board-2","board-3"].map(label=>emitTo(label,"board:diagnostics",audit).catch(()=>{})));
+      return current;
+    });
+  }
+  const useScreen = watching && wantsScreen(question);
+  let responseComplete = false;
   const ctl = new AbortController();
   inflight = ctl;
   askForm.hidden = true;
   setDeeper(false, deep);
   setOrb("thinking");
-  show(deep ? "Thinking it through…" : `“${question}”`, deep ? settings.deepModel : watching ? "looking at your screen…" : "thinking…");
-  // With drawings already up, wait for the model's first line: KEEP adds to them, TITLE
-  // means a new subject and wipes them. With nothing up, start a fresh box right away.
+  show(deep ? "Thinking it through…" : `“${question}”`, deep ? settings.deepModel : useScreen ? "using screen context…" : "thinking…");
+  // Show honest progress while waiting for actual speech; no fake spoken answer.
+  const progressTimer = window.setInterval(() => {
+    if (my !== gen || !inflight || firstPlaybackMs !== null) return;
+    const seconds = ((performance.now() - requestedAt) / 1000).toFixed(1);
+    statusEl.textContent = firstSpokenLine ? `Preparing natural voice · ${seconds}s` : `${deep ? "Reasoning deeper" : "Preparing answer"} · ${seconds}s`;
+  }, 500);
   const boards = router.onScreen();
-  let pendingStart = boards.length > 0;
-  if (!pendingStart) applyBox(deep ? router.keep() : router.start("…"));
+  let pendingTitle: string | null = null;
+  let boardOpened = false;
+  // A conversation-only answer should not clear previous drawings or create empty windows.
+  function ensureBoard(): void {
+    if (boardOpened) return;
+    if (pendingTitle !== null || !router.onScreen().length) {
+      void hideExtraBoards().catch(() => {});
+      applyBox(router.start(pendingTitle ?? "Explanation"));
+    } else applyBox(router.keep());
+    boardOpened = true;
+  }
   toBox("board:status", { text: deep ? "thinking deeper…" : "thinking…", kind: "thinking" });
+  if(inApp()) for(const label of ["board","board-2","board-3"]) void emitTo(label,"board:diagnostics","").catch(()=>{});
 
   const c = new Choreographer(
     speaker,
-    (cmds, ms) => toBox("board:play", { cmds, ms }),
+    (cmds, ms) => {
+      if (my !== gen) return;
+      const marks = cmds.filter((d): d is ScreenMark => d.k === "screen");
+      if (marks.length && useScreen && watching) void showScreenMarks(marks.slice(0,6)).catch(() => {});
+      const drawings = cmds.filter(d => d.k !== "screen");
+      if (!drawings.length) return;
+      ensureBoard();
+      toBox("board:play", { cmds:drawings, ms });
+    },
     () => performance.now(),
-    scene,
+    (sc) => { ensureBoard(); scene(sc); },
     (text) => {
       if (my !== gen) return;
+      if (firstPlaybackMs === null) {
+        firstPlaybackMs = Math.round(performance.now() - requestedAt);
+        firstPlaybackKind = speaker.captionsOnly ? "captions" : "audio";
+        publishDiagnostics();
+      }
       setOrb("speaking");
-      show(text, deep ? "going deeper" : "");
+      show(text, speaker.captionsOnly ? "natural voice temporarily unavailable · captions" : deep ? "going deeper" : receivedVisual ? "explaining" : "answering · visual if needed");
     },
     () => {
       if (my !== gen) return;
-      setOrb("idle");
-      hideSoon();
+      if (responseComplete) void clearScreenMarks().catch(() => {});
+      setOrb(responseComplete ? "idle" : "thinking");
+      if (responseComplete) hideSoon();
+      else statusEl.textContent = "Continuing the explanation…";
     },
   );
   choreo = c;
 
   let first = true;
   try {
+    const request = buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boards, boardSlots: router.slots() });
     const res = await runAnswer({
-      body: buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boards }),
-      frames: watching,
+      body: request,
+      frames: useScreen,
       stream: askStream,
       signal: ctl.signal,
       onCmd: (cmd) => {
         if (my !== gen) return;
-        if (pendingStart) {
-          pendingStart = false;
-          if (cmd.k === "title" && !deep) {
-            void hideExtraBoards().catch(() => {});
-            applyBox(router.start(cmd.t));
-          } else applyBox(router.keep());
-        }
         if (first) {
           first = false;
           toBox("board:status", { text: "explaining", kind: "live" });
         }
         if (cmd.k === "keep") return;
         if (cmd.k === "title") {
-          router.setTitle(cmd.t);
-          toBox("board:title", cmd.t);
+          if (!deep || !boards.length) pendingTitle = cmd.t;
         }
-        else if (cmd.k === "say") c.say(cmd.t);
+        else if (cmd.k === "say") {
+          if (!firstSpokenLine) {
+            firstSpokenLine = true;
+            // Present the real answer immediately; natural audio is being synthesized.
+            show(cmd.t, "Preparing natural voice…");
+          }
+          c.say(cmd.t);
+        }
         else if (cmd.k === "note") memory.addNote(cmd.t);
         else if (isScene(cmd)) c.scene(cmd);
-        else c.draw(cmd);
+        else {
+          if (cmd.k !== "screen") receivedVisual = true;
+          c.draw(cmd);
+        }
       },
     });
     if (my !== gen) return;
+    responseComplete = true;
     c.finish();
     memory.addExchange(question, res.raw);
-    const t = res.firstMs !== null ? `${(res.firstMs / 1000).toFixed(1)}s to first line` : "";
+    const t = res.visual.firstDrawMs !== null ? `${(res.visual.firstDrawMs / 1000).toFixed(1)}s to DRAW` : "No DRAW received";
     toBox("board:status", { text: t, kind: "done" });
+    diagnosticResult = {answer:res,model:request.model,effort:request.reasoning.effort};
+    publishDiagnostics();
     setDeeper(true);
     if (!speaker.speaking) {
+      window.setTimeout(() => { if (my === gen) void clearScreenMarks().catch(() => {}); }, 1500);
       setOrb("idle");
       hideSoon();
     }
   } catch (e) {
     if (my !== gen || (e as Error).name === "AbortError") return;
+    c.stop();
+    void clearScreenMarks().catch(() => {});
     setOrb("error");
     show((e as Error).message, "", true);
     toBox("board:status", { text: "error", kind: "error" });
     setDeeper(memory.history().length > 0);
     window.setTimeout(() => orb.mode === "error" && setOrb("idle"), 4000);
   } finally {
+    clearInterval(progressTimer);
     if (inflight === ctl) inflight = null;
   }
 }
@@ -369,9 +433,9 @@ for (const v of VOICES) voiceSel.append(new Option(v.name, v.id));
 
 function renderKeyState(): void {
   keyStatus.textContent = keySaved
-    ? "A key is saved in Windows Credential Manager. Type a new one to replace it."
+    ? "An OpenAI key is saved in Windows Credential Manager. Type a new one to replace it."
     : "No key saved yet.";
-  keyInput.placeholder = keySaved ? "saved - type to replace" : "sk-ant-…";
+  keyInput.placeholder = keySaved ? "saved - type to replace" : "sk-…";
   removeKeyBtn.hidden = !keySaved;
 }
 
@@ -436,6 +500,10 @@ settingsForm.addEventListener("submit", async (e) => {
       keyStatus.textContent = (err as Error).message;
       return;
     }
+  }
+  for (const id of ["fast-model","deep-model"]) {
+    const v = $<HTMLInputElement>(id).value.trim();
+    if (v && !/^gpt-[a-z0-9.-]+$/i.test(v)) { keyStatus.textContent = "Enter an OpenAI GPT model ID, such as gpt-6.2-sol."; return; }
   }
   settings = {
     fastModel: $<HTMLInputElement>("fast-model").value.trim() || settings.fastModel,
@@ -511,6 +579,19 @@ async function selfTest(): Promise<void> {
   lines.push(`settled after ${((performance.now() - t0) / 1000).toFixed(1)} s: voice ${speaker.state}, ears ${mic.recognizerReady ? "ready" : "not ready"}`);
   lines.push(...speaker.log, ...mic.log);
   lines.push(await voiceCheck());
+  if (speaker.state === "ready") {
+    // Exercise the actual playback queue, not just one synthesis invocation.
+    let complete = 0, silent = 0;
+    await new Promise<void>(resolve => {
+      const timeout = window.setTimeout(() => { speaker.stop(); resolve(); }, 45000);
+      for (const text of ["The natural voice is ready.", "The next sentence follows independently."]) {
+        speaker.say(text, () => { if (speaker.captionsOnly) silent++; }, () => {
+          if (++complete === 2) { clearTimeout(timeout); resolve(); }
+        });
+      }
+    });
+    lines.push(`voice queue: ${complete}/2 completed, ${silent} caption-only`);
+  } else lines.push("voice queue: unavailable");
   lines.push("quitting by pressing ✕ on the orb…");
   await invoke("selftest_report", { text: lines.join("\n") });
   $("close").click();
@@ -562,7 +643,7 @@ speaker.onState = (s, detail) => {
     return;
   }
   voiceReady = true;
-  if (s === "fallback") show(`The natural voice couldn't load (${detail}). Using the Windows voice for now.`, "", true);
+  if (s === "fallback") show(`The natural voice couldn't load (${detail}). Captions and drawings will continue.`, "", true);
   readyCheck();
 };
 mic.onAsrProgress = (pct) => {
@@ -583,18 +664,16 @@ void (async () => {
   speaker.load();
   mic.loadRecognizer();
   try {
-    if (await migrateLegacyKey(localStorage, setApiKey)) {
-      show("Moved your API key into Windows Credential Manager and removed it from app storage.");
-    }
+    discardLegacyKey(localStorage);
   } catch {
-    /* not in the desktop app: nothing to migrate */
+    /* unavailable app storage */
   }
   try {
     keySaved = await hasApiKey();
   } catch {
     keySaved = false;
   }
-  if (!keySaved) openSettings("Welcome to ARS. Add your Anthropic API key to begin.");
+  if (!keySaved) openSettings("Welcome to ARS. Add your OpenAI API key to begin.");
   else loadingNote();
   if (settings.wake) void startMic();
 })();

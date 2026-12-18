@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { runAnswer, type StreamFn } from "../src/session";
+import { answerDiagnostics, runAnswer, type StreamFn } from "../src/session";
 import type { Cmd } from "../src/protocol";
 
 function fakeStream(chunks: string[], opts: { thinking?: boolean; fail?: Error } = {}): StreamFn {
@@ -39,6 +39,29 @@ describe("runAnswer", () => {
     expect(res.firstMs).toBe(250);
   });
 
+  it("distinguishes arrival of a visual from the first line and counts rejected DRAWs and scene parts", async () => {
+    let time=0;
+    const res=await runAnswer({
+      body:{},frames:false,now:()=>time+=100,onCmd:()=>{},
+      stream:fakeStream([
+        'TITLE Blimp\nSAY Air provides lift.\n',
+        'DRAW {"k":"scene3d","area":[30,30,900,500],"objects":[{"type":"ellipsoid","size":[8,3,3]},{"type":"not-supported"}]}\n',
+        'DRAW {invalid}\nDRAW {"k":"text","p":[80,100],"t":"Lift"}\n'
+      ])
+    });
+    expect(res.firstMs).toBe(100);
+    expect(res.firstSayMs).toBe(200);
+    expect(res.visual.firstDrawMs).toBe(300);
+    expect(res.visual.firstRichMs).toBe(400);
+    expect(res.visual.kinds).toEqual({scene3d:1,text:1});
+    expect(res.visual.sceneParts).toBe(1);
+    expect(res.visual.droppedSceneParts).toBe(1);
+    expect(res.visual.rejectedDraws).toBe(1);
+    expect(answerDiagnostics(res,"haiku","high")).toContain("Model: haiku · high effort");
+    expect(answerDiagnostics(res,"haiku","high")).toContain("Rejected DRAW lines: 1");
+    expect(res.raw).not.toContain("{invalid}");
+  });
+
   it("errors when the model sends nothing usable", async () => {
     await expect(runAnswer({ body: {}, frames: false, stream: fakeStream(["Sorry, I can't."]), onCmd: () => {} }))
       .rejects.toThrow("The model didn't send an explanation.");
@@ -52,4 +75,22 @@ describe("runAnswer", () => {
     })).rejects.toThrow("cut off");
     expect(cmds).toEqual([{ k: "say", t: "one" }]);
   });
+});
+
+it("delivers initial explanation and sketch while the rich scene is still streaming", async () => {
+  const commands: Cmd[] = [];
+  let finishScene!: () => void;
+  const gate = new Promise<void>(resolve => { finishScene = resolve; });
+  const stream: StreamFn = async (_body, _frames, on) => {
+    on({ t:"text",s:'TITLE Blimp\nSAY Helium displaces heavier air.\nDRAW {"k":"arrow","p":[200,300,200,100]}\n' });
+    await gate;
+    on({ t:"text",s:'SAY Here is the detailed cutaway.\nDRAW {"k":"scene3d","replace":true,"area":[30,30,940,540],"objects":[{"type":"ellipsoid","size":[8,3,3]}]}\n' });
+    on({t:"done"});
+  };
+  const task = runAnswer({body:{},frames:false,stream,onCmd:c=>commands.push(c)});
+  expect(commands.map(c=>c.k)).toEqual(["title","say","arrow"]);
+  finishScene();
+  const result=await task;
+  expect(commands.at(-1)).toMatchObject({k:"scene3d",replace:true});
+  expect(result.spoken).toHaveLength(2);
 });

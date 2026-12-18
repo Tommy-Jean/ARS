@@ -7,3 +7,5 @@ src-tauri/gen/
 public/models/
 public/ort/
 src-tauri/models/
+
+dist-playground/

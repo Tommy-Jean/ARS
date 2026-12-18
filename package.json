@@ -12,7 +12,9 @@
     "check:no-fs": "node scripts/check-no-fs-access.mjs",
     "models": "node scripts/fetch-models.mjs",
     "test:voice": "VOICE_SMOKE=1 vitest run",
-    "test:browser": "node tests-browser/voice-in-browser.mjs"
+    "test:browser": "node tests-browser/voice-in-browser.mjs",
+    "build:playground": "tsc --noEmit && node scripts/build-playground.mjs",
+    "test:playground": "node tests-browser/playground.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

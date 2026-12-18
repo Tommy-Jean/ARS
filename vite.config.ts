@@ -15,6 +15,6 @@ export default defineConfig({
     target: "es2022",
     outDir: "dist",
     // Two windows: the overlay bar (index.html) and the drawing board (board.html).
-    rollupOptions: { input: { main: "index.html", board: "board.html" } },
+    rollupOptions: { input: { main: "index.html", board: "board.html", overlay: "overlay.html" } },
   },
 });

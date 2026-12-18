@@ -3,58 +3,60 @@ import { buildRequest, DEEP_MODEL, FAST_MODEL, DEEPER_PROMPT, systemText } from 
 
 const settings = { fastModel: FAST_MODEL, deepModel: DEEP_MODEL, rate: 1, mode: "teach" as const, voice: "bm_george", wake: true, persona: "Call the user Tommy. Say Bingpot." };
 
-describe("buildRequest", () => {
-  it("fast answers use Haiku 5.5 with thinking off and low effort", () => {
+describe("OpenAI Responses request", () => {
+  it("uses GPT-6.2 Sol with low effort, no stored response or tools", () => {
     const r = buildRequest({ question: "what is a mutex", history: [], settings, deep: false });
-    expect(FAST_MODEL).toBe("claude-haiku-5-5");
-    expect(r.model).toBe("claude-haiku-5-5");
-    expect(r.thinking).toEqual({ type: "disabled" });
-    expect(r.output_config).toEqual({ effort: "low" });
-    expect(r.max_tokens).toBeLessThanOrEqual(4000);
-    expect(r.system.at(-1)!.cache_control).toEqual({ type: "ephemeral" });
-    expect(r).not.toHaveProperty("tools");
-    expect(r.messages.at(-1)).toEqual({ role: "user", content: "what is a mutex" });
+    expect(r.model).toBe("gpt-6.2-sol");
+    expect(r.reasoning).toEqual({ effort: "low" });
+    expect(r.max_output_tokens).toBe(4000);
+    expect(r.store).toBe(false);
+    expect(r.stream).toBe(true);
+    for (const k of ["tools", "thinking", "output_config", "messages", "system", "max_tokens", "temperature", "top_p"]) expect(r).not.toHaveProperty(k);
+    expect(r.input[0].role).toBe("developer");
+    expect(r.input.at(-1)).toEqual({ role: "user", content: "what is a mutex" });
   });
 
-  it("deep answers use Sonnet 5.5 with adaptive thinking (no thinking field) and high effort", () => {
+  it("keeps low reasoning effort for visual requests but offers a larger output budget", () => {
+    for (const question of ["explain how a blimp works", "how does a turbine work?", "show me a water molecule", "comment fonctionne un moteur?"]) {
+      const r = buildRequest({question,history:[],settings,deep:false});
+      expect(r.reasoning).toEqual({effort:"low"});
+      expect(r.max_output_tokens).toBe(10000);
+      for (const s of ["PROGRESSIVE EXPLANATION","short, useful SAY","preliminary sketch",'"replace":true',"VISUAL QUALITY CONTRACT","ellipsoid","not just what they are called"]) expect(systemText(r)).toContain(s);
+    }
+    expect(buildRequest({question:"how many days in a week?",history:[],settings,deep:false}).max_output_tokens).toBe(4000);
+  });
+
+  it("deep answers use the same Sol at medium effort", () => {
     const r = buildRequest({ question: DEEPER_PROMPT, history: [], settings, deep: true });
-    expect(DEEP_MODEL).toBe("claude-sonnet-5-5");
-    expect(r.model).toBe("claude-sonnet-5-5");
-    expect(r).not.toHaveProperty("thinking");
-    expect(r.output_config).toEqual({ effort: "high" });
-    expect(r.max_tokens).toBeGreaterThanOrEqual(8000);
-  });
-
-  it("only sends thinking:disabled to Haiku models", () => {
-    const r = buildRequest({ question: "q", history: [], settings: { ...settings, fastModel: "claude-sonnet-5-5" }, deep: false });
-    expect(r).not.toHaveProperty("thinking");
+    expect(DEEP_MODEL).toBe("gpt-6.2-sol");
+    expect(r.model).toBe(DEEP_MODEL);
+    expect(r.reasoning).toEqual({ effort: "medium" });
+    expect(r.max_output_tokens).toBe(16000);
   });
 
   it("system prompt teaches the line protocol and the board size", () => {
     const r = buildRequest({ question: "q", history: [], settings, deep: false });
-    for (const s of ["TITLE", "SAY", "DRAW", "PAGE", "ZOOM", "BACK", "NOTE", "\"graph\"", "\"icon\"", "\"math\"", "\"plot\"", "\"bars\"", "\"scene3d\"", "\"svg\"", "KEEP", "1000", "600", "Screen frames", "Never two SAY lines in a row"]) expect(systemText(r)).toContain(s);
-    const ideas = buildRequest({ question: "q", history: [], settings: { ...settings, mode: "ideas" }, deep: false });
-    expect(systemText(ideas)).not.toEqual(systemText(r));
+    for (const s of ["TITLE", "SAY", "DRAW", "PAGE", "ZOOM", "BACK", "NOTE", '"graph"', '"icon"', '"math"', '"plot"', '"bars"', '"scene3d"', '"svg"', "KEEP", "1000", "600", "Screen frames", "DRAW is optional"]) expect(systemText(r)).toContain(s);
+    expect(systemText(buildRequest({question:"q",history:[],settings:{...settings,mode:"ideas"},deep:false}))).not.toEqual(systemText(r));
   });
 
-  it("includes the personality and what's on the boards", () => {
-    const r = buildRequest({ question: "zoom into the cache", history: [], settings, deep: false, boards: ["How DNS works", "Caching"] });
+  it("includes personality and actual board IDs after the question", () => {
+    const r = buildRequest({ question: "zoom into the cache", history: [], settings, deep: false, boardSlots:[{box:3,title:"Caching",active:true}] });
     expect(systemText(r)).toContain("Call the user Tommy. Say Bingpot.");
-    expect(systemText(r)).toContain("KEEP");
-    const last = r.messages.at(-1)!;
-    expect(typeof last.content === "string" && last.content).toContain("How DNS works");
-    expect(typeof last.content === "string" && last.content).toContain("zoom into the cache");
-    const fresh = buildRequest({ question: "hi", history: [], settings, deep: false });
-    expect(fresh.messages.at(-1)).toEqual({ role: "user", content: "hi" });
+    expect(r.input.at(-1)!.content).toMatch(/^zoom into the cache/);
+    expect(r.input.at(-1)!.content).toContain('box 3 "Caching" (active)');
   });
 
-  it("keeps the conversation in order, caches it, and adds remembered notes", () => {
+  it("keeps a stable cacheable developer prefix and conversation bounded and ordered", () => {
     const history = Array.from({ length: 40 }, (_, i) => ({ role: (i % 2 ? "assistant" : "user") as "user" | "assistant", text: `t${i}` }));
     const r = buildRequest({ question: "now", history, settings, deep: false, notes: ["The user is a nursing student"] });
-    expect(r.messages.length).toBeLessThanOrEqual(25);
-    expect(r.messages[0].role).toBe("user");
-    expect(r.messages.at(-2)).toEqual({ role: "assistant", content: [{ type: "text", text: "t39", cache_control: { type: "ephemeral" } }] });
-    expect(r.messages.at(-1)).toEqual({ role: "user", content: "now" });
+    expect(r.input.length).toBeLessThanOrEqual(28);
+    expect(r.input[0].role).toBe("developer");
+    expect(r.input.find(m=>m.role!=="developer")?.role).toBe("user");
+    expect(r.input.at(-2)).toEqual({ role: "assistant", content: "t39" });
+    expect(r.input.at(-1)).toEqual({ role: "user", content: "now" });
     expect(systemText(r)).toContain("The user is a nursing student");
+    const next=buildRequest({question:"another",history:[],settings,deep:false});
+    expect(r.input.slice(0,2)).toEqual(next.input.slice(0,2));
   });
 });

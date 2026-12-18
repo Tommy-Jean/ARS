@@ -1,6 +1,6 @@
 // The voice: Kokoro on this PC, sentence by sentence. The next sentence is generated
 // while the current one plays, and each sentence reports its real length so the pen
-// can draw at the pace of the voice. Falls back to Windows' built-in voices.
+// can draw at the pace of the voice. If unavailable, captions and drawings continue without a surprise voice change.
 import type { Voice } from "./choreo";
 
 const TTS_MODEL = "onnx-community/Kokoro-82M-v1.0-ONNX";
@@ -22,10 +22,10 @@ type Item = {
   onEnd: () => void;
 };
 
-/** Give up on the local voice if it isn't ready by then (Windows voice takes over). */
+/** Give up on the local voice if it isn't ready by then. */
 const LOAD_TIMEOUT_MS = 90_000;
-/** A sentence that's next in line but still not generated after this is spoken by Windows instead. */
-const SENTENCE_TIMEOUT_MS = 8_000;
+/** A sentence that's next in line but still not generated after this is advanced via captions instead. */
+const SENTENCE_TIMEOUT_MS = 18_000;
 
 export class Speaker implements Voice {
   voice = "bm_george";
@@ -39,13 +39,15 @@ export class Speaker implements Voice {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private queue: Item[] = [];
-  private playing: { item: Item; src?: AudioBufferSourceNode } | null = null;
+  private playing: { item: Item; src?: AudioBufferSourceNode; timer?: number } | null = null;
+  private generationBusy = false;
+  private generationStalled = false;
   private nextId = 1;
   private scratch = new Float32Array(1024);
 
   /** Kokoro: phonemes and voice style here, the model itself runs natively in the app (Rust). */
   private tts: { generate(text: string, o: { voice: string; speed: number }): Promise<{ audio: Float32Array; sampling_rate: number }> } | null = null;
-  private chain: Promise<void> = Promise.resolve();
+
 
   load(): void {
     const giveUp = window.setTimeout(
@@ -80,10 +82,11 @@ export class Speaker implements Voice {
         const warmMs = await invoke<number>("tts_warm");
         this.log.push(`voice ${Math.round(performance.now())} ms: native model ready (${warmMs} ms)`);
         clearTimeout(giveUp);
-        if (this.state === "fallback") return;
+
         this.state = "ready";
         this.stats = { ...this.stats, loadMs: Math.round(performance.now() - t0), warmMs, threads: true };
         this.onState("ready");
+        this.pump();
       } catch (e) {
         clearTimeout(giveUp);
         this.fallback(e instanceof Error ? e.message : String(e));
@@ -91,22 +94,59 @@ export class Speaker implements Voice {
     })();
   }
 
-  /** Generate sentences one at a time, in order (the next one while the current one plays). */
-  private generate(text: string): Promise<{ samples: Float32Array; rate: number; genMs: number }> {
-    const run = this.chain.then(async () => {
+  /** At most one native synthesis in flight, including after cancellation. */
+  private async generate(text: string): Promise<{ samples: Float32Array; rate: number; genMs: number }> {
+    if (this.generationBusy) throw new Error("Natural voice is busy");
+    this.generationBusy = true;
+    try {
       const t0 = performance.now();
-      const out = await this.tts!.generate(text, { voice: this.voice, speed: this.speed });
+      // Bound input length: Kokoro is a sentence model, not a long-form narrator.
+      const chunks: string[] = [];
+      let part = "";
+      for (const word of text.split(/\s+/)) {
+        if (part && part.length + word.length > 180) { chunks.push(part); part = ""; }
+        part += (part ? " " : "") + word;
+      }
+      if (part) chunks.push(part);
+      const pcm: Float32Array[] = [];
+      let rate = 24000;
+      for (const chunk of chunks) {
+        if (this.generationStalled) throw new Error("Voice synthesis timed out");
+        const out = await this.tts!.generate(chunk, { voice: this.voice, speed: this.speed });
+        if (!out.audio.length || !Number.isFinite(out.sampling_rate)) throw new Error("Invalid natural voice audio");
+        pcm.push(out.audio); rate = out.sampling_rate;
+      }
+      const samples = new Float32Array(pcm.reduce((n, p) => n + p.length, 0));
+      let at = 0;
+      for (const p of pcm) { samples.set(p, at); at += p.length; }
       const genMs = Math.round(performance.now() - t0);
       this.stats.lastGenMs = genMs;
-      return { samples: out.audio, rate: out.sampling_rate, genMs };
-    });
-    this.chain = run.then(() => undefined, () => undefined);
-    return run;
+      return { samples, rate, genMs };
+    } finally {
+      this.generationBusy = false;
+      this.generationStalled = false;
+    }
+  }
+
+  private prefetch(): void {
+    if (this.generationBusy || !this.tts || this.state !== "ready") return;
+    const item = this.queue.slice(0, 2).find(i => !i.failed && !i.buffer && this.playing?.item !== i);
+    if (!item) return;
+    void this.generate(item.text).then(a => {
+      if (item.failed || !this.queue.includes(item)) return;
+      const buf = this.audio().createBuffer(1, a.samples.length, a.rate);
+      buf.copyToChannel(a.samples as Float32Array<ArrayBuffer>, 0);
+      item.buffer = buf;
+      clearTimeout(item.watchdog);
+    }).catch(e => {
+      item.failed = true;
+      this.stats.error = String(e);
+    }).finally(() => this.pump());
   }
 
   private fallback(detail: string): void {
     if (this.state === "fallback") return;
-    console.warn("ARS voice: using Windows voices:", detail);
+    console.warn("ARS natural voice unavailable; continuing with captions:", detail);
     this.stats.error = detail;
     this.state = "fallback";
     this.onState("fallback", detail);
@@ -121,7 +161,7 @@ export class Speaker implements Voice {
       this.analyser.fftSize = 1024;
       this.analyser.connect(this.ctx.destination);
     }
-    if (this.ctx.state === "suspended") void this.ctx.resume();
+    if (this.ctx.state === "suspended") void this.ctx.resume().catch(() => {});
     return this.ctx;
   }
 
@@ -133,77 +173,68 @@ export class Speaker implements Voice {
   say(text: string, onStart: (ms: number) => void, onEnd: () => void): void {
     const item: Item = { id: this.nextId++, text, onStart, onEnd };
     this.queue.push(item);
-    // Only use the natural voice once it's ready: an answer must never wait on it loading.
-    if (this.tts && this.state === "ready") {
-      this.generate(text).then(
-        (a) => {
-          if (item.failed || !this.queue.includes(item)) return;
-          clearTimeout(item.watchdog);
-          const buf = this.audio().createBuffer(1, a.samples.length, a.rate);
-          buf.copyToChannel(a.samples as Float32Array<ArrayBuffer>, 0);
-          item.buffer = buf;
-          this.pump();
-        },
-        () => {
-          item.failed = true;
-          this.pump();
-        },
-      );
-    } else item.failed = true;
+    if (!this.tts || this.state !== "ready") item.failed = true;
     this.pump();
   }
 
   private pump(): void {
-    if (this.playing) return;
-    const item = this.queue[0];
-    if (!item) return;
-    if (!item.buffer && !item.failed && item.watchdog === undefined) {
-      item.watchdog = window.setTimeout(() => {
-        if (!item.buffer) {
-          item.failed = true;
-          this.pump();
+    if (!this.playing) {
+      const item = this.queue[0];
+      if (!item) return;
+      if (this.generationStalled && !item.buffer) item.failed = true;
+      if (!item.buffer && !item.failed && item.watchdog === undefined) {
+        item.watchdog = window.setTimeout(() => {
+          if (!item.buffer && this.queue.includes(item)) {
+            item.failed = true;
+            this.generationStalled = this.generationBusy;
+            this.stats.error = "Natural voice timed out; continuing with captions";
+            this.pump();
+          }
+        }, SENTENCE_TIMEOUT_MS);
+      }
+      if (item.buffer || item.failed) {
+        clearTimeout(item.watchdog);
+        const play: NonNullable<Speaker["playing"]> = { item };
+        this.playing = play;
+        const estimate = Math.min(30_000, Math.max(750, Math.round(item.text.split(/\s+/).length / 2.7 * 1000 / this.speed)));
+        let duration = estimate;
+        if (item.buffer) {
+          try {
+            const src = this.audio().createBufferSource();
+            src.buffer = item.buffer;
+            src.connect(this.analyser!);
+            play.src = src;
+            duration = Math.round(item.buffer.duration * 1000);
+            src.onended = () => this.done(item);
+            src.start();
+          } catch (e) {
+            this.stats.error = String(e);
+            play.src = undefined;
+            item.failed = true;
+            duration = estimate;
+          }
         }
-      }, SENTENCE_TIMEOUT_MS);
+        // Neither Web Audio nor OS speech events are required to make progress.
+        play.timer = window.setTimeout(() => this.done(item), duration + (play.src ? 3000 : 0));
+        try { item.onStart(duration); } catch (e) { console.warn("ARS sentence callback", e); }
+      }
     }
-    if (item.buffer) {
-      clearTimeout(item.watchdog);
-      const ctx = this.audio();
-      const src = ctx.createBufferSource();
-      src.buffer = item.buffer;
-      src.connect(this.analyser!);
-      this.playing = { item, src };
-      src.onended = () => this.done(item);
-      src.start();
-      item.onStart(Math.round(item.buffer.duration * 1000));
-    } else if (item.failed) {
-      this.playing = { item };
-      this.systemSay(item);
-    }
+    this.prefetch();
   }
 
   private done(item: Item): void {
     if (this.playing?.item !== item) return;
+    const play = this.playing;
     this.playing = null;
+    clearTimeout(play.timer);
+    try { play.src?.stop(); } catch { /* already ended */ }
     this.queue.shift();
-    item.onEnd();
+    try { item.onEnd(); } catch (e) { console.warn("ARS sentence callback", e); }
     this.pump();
   }
 
-  /** Windows' own voice, when Kokoro isn't available. */
-  private systemSay(item: Item): void {
-    const est = Math.round(((item.text.split(/\s+/).length / 2.7) * 1000) / this.speed);
-    if (typeof speechSynthesis === "undefined") {
-      item.onStart(est);
-      setTimeout(() => this.done(item), est);
-      return;
-    }
-    const u = new SpeechSynthesisUtterance(item.text);
-    u.rate = this.speed;
-    u.onstart = () => item.onStart(est);
-    u.onend = () => this.done(item);
-    u.onerror = () => this.done(item);
-    speechSynthesis.speak(u);
-  }
+  /** True if the current sentence is being presented silently with captions. */
+  get captionsOnly(): boolean { return !!this.playing && !this.playing.src; }
 
   get speaking(): boolean {
     return !!this.playing || this.queue.length > 0;
@@ -221,7 +252,14 @@ export class Speaker implements Voice {
   /** Generate one sentence without playing it (the voice check). */
   synthesize(text: string): Promise<{ samples: Float32Array; rate: number; genMs: number }> {
     if (!this.tts || this.state !== "ready") return Promise.reject(new Error(`the natural voice is ${this.state}`));
-    return this.generate(text);
+    let timeout: number;
+    const deadline = new Promise<never>((_, reject) => { timeout = window.setTimeout(() => {
+      this.generationStalled = this.generationBusy;
+      reject(new Error("Natural voice timed out"));
+    }, SENTENCE_TIMEOUT_MS); });
+    return Promise.race([this.generate(text), deadline]).finally(() => {
+      clearTimeout(timeout); this.pump();
+    });
   }
 
   stop(): void {
@@ -229,11 +267,12 @@ export class Speaker implements Voice {
     for (const i of this.queue) clearTimeout(i.watchdog);
     this.queue = [];
     this.playing = null;
+    clearTimeout(playing?.timer);
     try {
       playing?.src?.stop();
     } catch {
       /* already stopped */
     }
-    if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+
   }
 }
