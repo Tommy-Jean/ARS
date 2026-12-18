@@ -33,6 +33,28 @@ const pixels = async box => iframe(box).locator("#canvas").evaluate(canvas => {
 try {
   await page.goto(pathToFileURL(path.resolve("dist-playground/ARS-Visual-Lab.html")).href);
   await complete();
+  const engine = iframe(1).locator(".simulation3d");
+  assert.equal(await engine.count(), 1, "all phases must update the same simulation");
+  assert.equal(await engine.locator("canvas").count(), 1);
+  await engine.getByRole("button", { name: "Compression" }).click();
+  assert.equal(await engine.getAttribute("data-phase"), "compression");
+  assert.match(await engine.locator(".sim-valves").textContent(), /Both valves closed/);
+  await engine.locator(".sim-scrub").evaluate(input => { input.value = "540"; input.dispatchEvent(new Event("input", { bubbles: true })); });
+  assert.equal(await engine.getAttribute("data-phase"), "exhaust");
+  await engine.getByRole("button", { name: "Power", exact: true }).click();
+  assert.equal(await engine.getAttribute("data-phase"), "power");
+  if (process.env.PLAYGROUND_SCREENSHOTS) await page.screenshot({path: process.env.PLAYGROUND_SCREENSHOTS + "/engine.png"});
+  await engine.getByRole("button", { name: "Play cycle" }).click();
+  await engine.getByRole("button", { name: "Pause", exact: true }).click();
+  await page.locator("#sample").selectOption("7");
+  await complete();
+  const pendulum = iframe(1).locator(".simulation3d");
+  assert.match(await pendulum.locator(".sim-valves").textContent(), /2.46 s/);
+  await pendulum.locator(".sim-param input").first().evaluate(input => { input.value = "2.5"; input.dispatchEvent(new Event("input", { bubbles: true })); });
+  assert.match(await pendulum.locator(".sim-valves").textContent(), /3.17 s/);
+  if (process.env.PLAYGROUND_SCREENSHOTS) await page.screenshot({path: process.env.PLAYGROUND_SCREENSHOTS + "/pendulum.png"});
+  await page.locator("#sample").selectOption("0");
+  await complete();
   assert.equal(await page.locator("#tabs button").count(), 2, "ZOOM must preserve the overview");
   assert.ok(await pixels(1) > 1000, "overview canvas must contain visible ink");
   await page.getByRole("tab", { name: /Box 2/ }).click();
@@ -65,7 +87,7 @@ try {
   assert.equal(await page.locator("#position").textContent(), "2 / 2");
   assert.deepEqual(external, [], "standalone playground must never request network resources");
   assert.deepEqual(errors, [], "browser must have no uncaught errors");
-  console.log("Playground passed: six real-renderer samples, zoom/back, edit validation, step/replay, zero external requests.");
+  console.log("Playground passed: eight real-renderer samples, interactive simulations, zoom/back, edit validation, step/replay, zero external requests.");
 } finally {
   if (errors.length) console.error("Browser errors:", errors);
   await browser.close();

@@ -71,7 +71,7 @@ Rust (src-tauri/src): lib.rs commands, windows, tray, hotkey, quit; ask.rs + sse
 
 The model answers in a line protocol, one command per line (full spec and examples in `src/prompt.ts`):
 `TITLE`/`KEEP` (first line), `SAY <sentence>`, `DRAW <json>`, `PAGE`, `ZOOM`, `BACK`, `NOTE`.
-DRAW kinds: graph, icon, math, plot, bars, scene3d, svg, box, line, arrow, rect, circle, curve, path, text, clear.
+DRAW kinds: graph, icon, math, plot, bars, sim, scene3d, svg, box, line, arrow, rect, circle, curve, path, text, clear.
 Every DRAW is validated and clamped in `protocol.ts` before it reaches the board.
 
 ## Decisions already made (don't undo without a reason)

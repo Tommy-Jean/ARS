@@ -13,9 +13,13 @@ const HEX: Record<Color, number> = {
 const vec = (v?: V3, d: V3 = [0, 0, 0]) => new THREE.Vector3(...(v ?? d));
 
 function material(o: Obj3): THREE.MeshStandardMaterial {
+  const style = {
+    matte: [0.85, 0.05, 1], metal: [0.30, 0.72, 1], gloss: [0.18, 0.15, 1], glass: [0.18, 0.05, 0.28],
+  }[o.finish ?? "matte"];
+  const opacity = o.opacity ?? style[2];
   return new THREE.MeshStandardMaterial({
-    color: HEX[o.c], roughness: 0.42, metalness: 0.12, wireframe: !!o.wire,
-    transparent: (o.opacity ?? 1) < 1, opacity: o.opacity ?? 1, side: THREE.DoubleSide,
+    color: HEX[o.c], roughness: o.finish ? style[0] : 0.42, metalness: o.finish ? style[1] : 0.12, wireframe: !!o.wire,
+    transparent: opacity < 1, opacity, depthWrite: opacity >= 1, side: THREE.DoubleSide,
   });
 }
 
@@ -59,6 +63,13 @@ function build(o: Obj3): THREE.Object3D | null {
     case "box": obj = new THREE.Mesh(new THREE.BoxGeometry(...(o.size ?? [1, 1, 1])), mat); break;
     case "cylinder": obj = new THREE.Mesh(new THREE.CylinderGeometry(o.r ?? 0.5, o.r ?? 0.5, o.h ?? 1, 40), mat); break;
     case "cone": obj = new THREE.Mesh(new THREE.ConeGeometry(o.r ?? 0.5, o.h ?? 1, 40), mat); break;
+    case "tube": {
+      const r = o.r ?? 1, inner = o.inner ?? r * 0.72, h = o.h ?? 1;
+      const profile = [[inner,-h/2],[r,-h/2],[r,h/2],[inner,h/2],[inner,-h/2]].map(([x,y]) => new THREE.Vector2(x,y));
+      const arc = (o.arc ?? 360) * Math.PI / 180;
+      obj = new THREE.Mesh(new THREE.LatheGeometry(profile, 64, (2 * Math.PI - arc) / 2, arc), mat);
+      break;
+    }
     case "torus": obj = new THREE.Mesh(new THREE.TorusGeometry(o.r ?? 1, o.tube ?? (o.r ?? 1) * 0.25, 20, 80), mat); break;
     case "plane": {
       const [w, , d] = o.size ?? [6, 0, 6];

@@ -58,6 +58,8 @@ CI builds the Windows installer on every push: **Actions → Build (Windows) →
 
 ## Visual testing playground (no API key, no installer)
 
+The playground opens with a four-stroke engine cutaway. Drag to orbit, zoom, pause, select a stroke, or scrub the crank angle. A pendulum experiment lets you change length and gravity. These same offline simulations are available to the live tutor via the validated `sim` command. Both are idealized teaching models, not engineering-grade simulations. The prompt now chooses visual media by learning goal rather than filling the board with pen marks.
+
 Use **Actions → Build (Windows) → ARS-visual-playground** to download the ZIP artifact, extract
 `ARS-Visual-Lab.html`, and open it in a modern browser (Chrome or Edge recommended).
 The single HTML file is standalone: no local server, network access, voice models, or Anthropic

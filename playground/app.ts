@@ -213,4 +213,5 @@ playBtn.onclick = () => {
 stepBtn.onclick = () => void run("step");
 allBtn.onclick = () => void run("all");
 $("reset").onclick = prepare;
+sample.value = String(samples.findIndex(s => s.name === "Four-stroke engine"));
 loadSample();

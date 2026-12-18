@@ -5,12 +5,13 @@ import { emit } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { icons } from "lucide";
 import tex2svgUrl from "tex2svg-webworker/dist/tex2svg.js?url";
-import { BOARD_H, BOARD_W, type Color, type DrawCmd, type Pt } from "./protocol";
+import { BOARD_H, BOARD_W, type Color, type DrawCmd, type SimulationCmd, type Pt } from "./protocol";
 import { durationMs, partialPolyline, planBatch, polylineLength, roundRectPoints, shapePoints } from "./draw";
 import { layoutGraph } from "./layout";
 import { samplePlot } from "./plot";
 import { hideBoard, inApp } from "./bridge";
 import { Scene3D } from "./scene3d";
+import { Simulation3D } from "./simulation3d";
 import { cleanSvg } from "./svgclean";
 
 const INK: Record<Color, string> = {
@@ -25,6 +26,7 @@ type Prim = (
   | { t: "fill"; path: Pt[]; c: Color; alpha: number }
   | { t: "text"; x: number; y: number; s: string; c: Color; size: number; align?: CanvasTextAlign; bg?: boolean }
   | { t: "image"; img: CanvasImageSource; x: number; y: number; w: number; h: number; fade?: boolean }
+  | { t: "simulation"; cmd: SimulationCmd; activated: boolean }
   | { t: "three"; s3: Scene3D; area: [number, number, number, number] }
 ) & { wt?: number };
 
@@ -231,7 +233,7 @@ async function illustration(src: string, area: [number, number, number, number])
 }
 
 // --- 3D scenes: live WebGL views laid over the board -----------------------------------------------
-const scenes: { s3: Scene3D; area: [number, number, number, number] }[] = [];
+const scenes: { s3: Scene3D | Simulation3D; area: [number, number, number, number] }[] = [];
 function placeScenes(): void {
   const dpr = window.devicePixelRatio || 1;
   for (const { s3, area } of scenes) {
@@ -293,6 +295,7 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
     }
     case "math":
       return mathPrims(c.tex, c.p[0], c.p[1], c.s, c.c);
+    case "sim": return [{ t: "simulation", cmd: c, activated: false, wt: 300 }];
     case "scene3d": {
       const s3 = new Scene3D(c.objects, c.camera, c.spin);
       s3.reveal(0);
@@ -465,6 +468,21 @@ function drawPrim(p: Prim, f: number): Pt | null {
     ctx.fillText(shown, p.x, p.y);
     ctx.textAlign = "start";
     return [p.x + ctx.measureText(shown).width, p.y - p.size * 0.35];
+  }
+  if (p.t === "simulation") {
+    // Create/update only when this command actually plays, not during asynchronous compilation.
+    if (!p.activated && f > 0) {
+      p.activated = true;
+      const existing = scenes.find(s => s.s3 instanceof Simulation3D && s.s3.el.dataset.preset === p.cmd.preset && s.area.every((n,i) => n === p.cmd.area[i]));
+      if (existing?.s3 instanceof Simulation3D) existing.s3.setCommand(p.cmd);
+      else {
+        const s3 = new Simulation3D(p.cmd);
+        scenes.push({ s3, area: p.cmd.area });
+        while (scenes.length > 3) scenes.shift()!.s3.dispose();
+        stage.appendChild(s3.el); placeScenes();
+      }
+    }
+    return null;
   }
   if (p.t === "three") {
     p.s3.reveal(f);

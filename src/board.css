@@ -35,3 +35,27 @@ button:hover { border-color: var(--line); background: rgba(255, 154, 46, 0.08); 
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .scene3d { position: absolute; border-radius: 10px; overflow: hidden; cursor: grab; }
 .scene3d canvas { position: static; width: 100% !important; height: 100% !important; display: block; }
+
+/* Interactive teaching simulations share the same logical board coordinates. */
+.simulation3d { position:absolute; display:grid; grid-template-columns:minmax(0,1.7fr) minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; background:linear-gradient(135deg,#121b25,#080d13 70%); border:1px solid #40505e; border-radius:12px; overflow:hidden; color:#f1f4f8; font-family:system-ui,sans-serif; container-type:inline-size; font-size:clamp(10px,1.7cqw,15px); }
+.sim-view { position:relative; min-width:0; min-height:0; cursor:grab; background:radial-gradient(ellipse at 48% 44%,#25354655,transparent 70%); }
+.sim-view canvas { position:static; width:100%!important; height:100%!important; display:block; }
+.sim-orbit { position:absolute; bottom:7px; left:10px; font-size:10px; color:#a6b5c5; pointer-events:none; }
+.sim-side { min-width:0; overflow:auto; padding:clamp(8px,2.2cqw,20px) clamp(8px,2cqw,18px); border-left:1px solid #344250; display:flex; flex-direction:column; gap:clamp(4px,1.3cqw,12px); justify-content:center; }
+.sim-phase { font-size:clamp(17px,3.2cqw,29px); font-weight:750; line-height:1.1; letter-spacing:-.035em; }
+.sim-action { font-weight:650; font-size:clamp(12px,2.1cqw,18px); line-height:1.2; }
+.sim-valves { font-size:clamp(9px,1.5cqw,13px); color:#e1c9a8; }
+.sim-detail { color:#c5cfdb; font-size:clamp(10px,1.7cqw,14px); line-height:1.4; }
+.sim-strokes { display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-top:4px; }
+.simulation3d button { background:#1e2935; border:1px solid #4a586a; border-radius:6px; color:#f1f4f8; font:600 clamp(10px,1.6cqw,14px) system-ui,sans-serif; cursor:pointer; padding:6px 5px; white-space:nowrap; }
+.simulation3d button[aria-pressed=true]{ border-color:#ffab60; background:#533821; color:#ffdfae; }
+.simulation3d button:hover{ background:#37495c; }
+.simulation3d button:focus-visible,.simulation3d input:focus-visible{ outline:2px solid #ff9a2e; outline-offset:2px; }
+.sim-footer { grid-column:1/-1; display:flex; gap:9px; align-items:center; padding:7px 12px; background:#101821; border-top:1px solid #344250; }
+.sim-footer .sim-play { min-width:72px; background:#ff9a2e; border-color:#ff9a2e; color:#271303; }
+.sim-footer .sim-scrub { min-width:40px; flex:1; }
+.simulation3d input[type=range] { accent-color:#ff9a2e; }
+.sim-value { font-size:clamp(10px,1.5cqw,13px); white-space:nowrap; color:#c0ccd9; font-variant-numeric:tabular-nums; }
+.sim-param { display:grid; grid-template-columns:1fr auto; color:#c9d5e1; font-size:clamp(10px,1.6cqw,13px); }
+.sim-param input{ grid-column:1/-1; width:100%; margin:2px 0; }
+@container (max-width:500px){ .sim-side{padding:6px;gap:4px}.sim-strokes{gap:3px}.sim-strokes button{padding:4px 1px}.sim-detail{line-height:1.2}.sim-orbit{font-size:8px}.sim-footer{padding:4px 6px} }

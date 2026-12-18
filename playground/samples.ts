@@ -82,4 +82,28 @@ export const samples: Sample[] = [
       draw({k:"text",p:[75,555],t:"Every mark uses the actual ARS drawing renderer.",s:24,c:"white"})
     )
   },
+  {
+    name: "Four-stroke engine", description: "Interactive 3D cutaway · moving piston and valves · crank-angle control",
+    source: lesson(
+      "TITLE How a four-stroke engine works",
+      "SAY First, the intake valve opens as the piston moves down, drawing in the air-fuel mixture.",
+      draw({k:"sim",preset:"engine",area:[25,25,950,550],phase:"intake"}),
+      "SAY Both valves shut, and the piston rises to compress the mixture.",
+      draw({k:"sim",preset:"engine",area:[25,25,950,550],phase:"compression"}),
+      "SAY A spark ignites the mixture, and expanding gas pushes the piston down, turning the crankshaft.",
+      draw({k:"sim",preset:"engine",area:[25,25,950,550],phase:"power"}),
+      "SAY The exhaust valve opens, and the rising piston pushes the spent gas out.",
+      draw({k:"sim",preset:"engine",area:[25,25,950,550],phase:"exhaust"}),
+      "SAY The full cycle takes two crankshaft revolutions. Rotate the model or scrub through the strokes.",
+      draw({k:"sim",preset:"engine",area:[25,25,950,550],phase:"cycle"})
+    )
+  },
+  {
+    name: "Pendulum experiment", description: "Interactive 3D physics · adjustable length and gravity · measured period formula",
+    source: lesson(
+      "TITLE What controls a pendulum's period?",
+      "SAY Try changing the length or gravity. A longer pendulum takes more time to swing.",
+      draw({k:"sim",preset:"pendulum",area:[25,25,950,550],length:1.5,gravity:9.8})
+    )
+  },
 ];

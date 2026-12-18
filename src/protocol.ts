@@ -14,13 +14,21 @@ export type Area = [number, number, number, number];
 export type GraphNode = { id: string; t: string; c: Color; icon?: string };
 export type GraphEdge = { from: string; to: string; t?: string };
 export type V3 = [number, number, number];
+export const ENGINE_PHASES = ["intake", "compression", "power", "exhaust"] as const;
+export type EnginePhase = typeof ENGINE_PHASES[number];
+export type Finish = "matte" | "metal" | "gloss" | "glass";
+export type SimulationCmd =
+  | { k: "sim"; preset: "engine"; area: Area; phase: EnginePhase | "cycle" }
+  | { k: "sim"; preset: "pendulum"; area: Area; length: number; gravity: number };
 export type Obj3 = {
-  type: "sphere" | "box" | "cylinder" | "cone" | "torus" | "bond" | "arrow" | "line" | "orbit" | "helix" | "surface" | "label" | "plane";
+  type: "sphere" | "box" | "cylinder" | "cone" | "torus" | "bond" | "arrow" | "line" | "orbit" | "helix" | "surface" | "label" | "plane" | "tube";
   c: Color;
+  finish?: Finish; inner?: number; arc?: number;
   p?: V3; r?: number; h?: number; size?: V3; tube?: number; from?: V3; to?: V3; pts?: V3[]; turns?: number;
   f?: string; x?: [number, number]; y?: [number, number]; t?: string; opacity?: number; wire?: boolean; rot?: V3;
 };
 export type Cmd =
+  | SimulationCmd
   | { k: "title"; t: string }
   | { k: "keep" }
   | { k: "scene3d"; area: Area; objects: Obj3[]; camera?: V3; spin: boolean }
@@ -128,6 +136,17 @@ export function parseLine(line: string): Cmd | null {
       return { k: "page", t: clean(o.t, 120) } as Cmd;
     case "graph":
       return parseGraph(o);
+    case "sim": {
+      const area = parseArea(o.area);
+      if (!area || area[2] < 480 || area[3] < 300 || area[0] < 0 || area[1] < 0 || area[0] + area[2] > BOARD_W || area[1] + area[3] > BOARD_H) return null;
+      if (o.preset === "engine") {
+        const phase = o.phase ?? "cycle";
+        if (phase !== "cycle" && !ENGINE_PHASES.includes(phase as EnginePhase)) return null;
+        return { k: "sim", preset: "engine", area, phase: phase as EnginePhase | "cycle" };
+      }
+      if (o.preset === "pendulum") return { k: "sim", preset: "pendulum", area, length: num(o.length, 0.5, 3, 1.5), gravity: num(o.gravity, 1.6, 20, 9.8) };
+      return null;
+    }
     case "scene3d":
       return parseScene3d(o);
     case "svg": {
@@ -228,7 +247,7 @@ function parseGraph(o: Record<string, unknown>): Cmd | null {
   return { k: "graph", area, dir: o.dir === "TB" ? "TB" : "LR", nodes, edges };
 }
 
-const TYPES3 = new Set(["sphere", "box", "cylinder", "cone", "torus", "bond", "arrow", "line", "orbit", "helix", "surface", "label", "plane"]);
+const TYPES3 = new Set(["sphere", "box", "cylinder", "cone", "torus", "bond", "arrow", "line", "orbit", "helix", "surface", "label", "plane", "tube"]);
 const c3 = (v: unknown) => num(v, -50, 50, 0);
 const v3 = (v: unknown): V3 | undefined => (Array.isArray(v) && v.length >= 3 ? [c3(v[0]), c3(v[1]), c3(v[2])] : undefined);
 
@@ -250,6 +269,12 @@ function parseScene3d(o: Record<string, unknown>): Cmd | null {
     if (r.wire === true) ob.wire = true;
     const size = v3(r.size);
     if (size) ob.size = size.map((x) => Math.max(0.01, Math.abs(x))) as V3;
+    if (["matte", "metal", "gloss", "glass"].includes(r.finish as string)) ob.finish = r.finish as Finish;
+    if (ob.type === "tube") {
+      ob.r = Math.max(0.1, ob.r ?? 1);
+      ob.inner = Math.min(ob.r * 0.95, num(r.inner, 0.01, 30, ob.r * 0.72));
+      ob.arc = num(r.arc, 30, 360, 360);
+    }
     const from = v3(r.from);
     const to = v3(r.to);
     if (from) ob.from = from;
