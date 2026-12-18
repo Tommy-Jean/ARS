@@ -1,7 +1,9 @@
-// Guard: ARS must have no way to read or write files, on any drive.
+// Guard: ARS must have no way to write files, and no way to read them except the
+// folders Tommy shares in Settings (read-only, folders.rs). It starts no programs
+// except Firefox / the default browser for a web page (browser.rs).
 // Fails CI if someone adds a file/shell/dialog/opener plugin, widens permissions,
-// uses filesystem or process APIs in Rust, re-enables file drag-and-drop, gives the
-// webview network access, or lets frontend code handle the API key.
+// uses filesystem or process APIs anywhere else in Rust, adds any write API, re-enables
+// file drag-and-drop, gives the webview network access, or lets frontend code handle a key.
 import { readFileSync, readdirSync } from "node:fs";
 
 const problems = [];
@@ -24,12 +26,25 @@ for (const f of readdirSync("src-tauri/capabilities")) {
 }
 
 const rust = readdirSync("src-tauri/src").filter((f) => f.endsWith(".rs"));
+const FS_READ = [/std::fs/, /tokio::fs/, /\bFile::open/, /read_dir/];
 for (const f of rust) {
   const src = read(`src-tauri/src/${f}`).split("#[cfg(test)]")[0];
-  // std::process::exit (to quit) is fine; starting other programs is not.
-  for (const pat of [/std::fs/, /tokio::fs/, /\bFile::(open|create)/, /read_dir/, /std::process(?!::exit\b)/, /Command::new/, /tauri_plugin_(fs|shell|dialog|opener|process)/]) {
-    if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat}`);
+  // Reading is allowed only in folders.rs (shared folders, read-only).
+  if (f !== "folders.rs") for (const pat of FS_READ) if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (file access belongs in folders.rs only)`);
+  // Writing, renaming or deleting files is never allowed, anywhere.
+  for (const pat of [/\bFile::create/, /OpenOptions/, /fs::write/, /create_dir/, /remove_(file|dir)/, /fs::rename/, /fs::copy/, /set_permissions/, /fs::(hard_link|soft_link)|::fs::symlink/]) {
+    if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (ARS never writes files)`);
   }
+  // Starting another program is allowed only in browser.rs (Firefox or the default browser).
+  // std::process::exit (to quit) is fine everywhere.
+  if (f !== "browser.rs") for (const pat of [/std::process(?!::exit\b)/, /Command::new/]) if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat}`);
+  if (/tauri_plugin_(fs|shell|dialog|opener|process)/.test(src)) problems.push(`src-tauri/src/${f} uses a forbidden Tauri plugin`);
+}
+{
+  const b = read("src-tauri/src/browser.rs").split("#[cfg(test)]")[0];
+  const launches = [...b.matchAll(/Command::new\(([^)]*)\)/g)].map((m) => m[1].trim());
+  for (const l of launches) if (l !== "exe" && l !== '"explorer.exe"') problems.push(`browser.rs starts ${l} (only Firefox or explorer.exe)`);
+  if (!/check_url\(raw\)\?/.test(b)) problems.push("browser.rs must check the address before opening it");
 }
 
 const conf = JSON.parse(read("src-tauri/tauri.conf.json"));
@@ -37,19 +52,19 @@ if (conf.app?.security?.assetProtocol?.enable) problems.push("assetProtocol is e
 for (const w of conf.app?.windows ?? []) {
   if (w.dragDropEnabled !== false) problems.push(`window "${w.title}" must set dragDropEnabled:false`);
 }
-// The webview itself gets no network access: all OpenAI calls go through Rust, which holds the key.
+// The webview itself gets no network access: all AI calls go through Rust, which holds the keys.
 const csp = conf.app?.security?.csp ?? "";
 const connect = (csp.match(/connect-src([^;]*)/)?.[1] ?? "").replace(/ipc:|http:\/\/ipc\.localhost/g, "");
 if (!csp.includes("connect-src")) problems.push("CSP must set connect-src");
 if (/(\*|file:|https?:|wss?:)/.test(connect)) problems.push("CSP connect-src must not allow any network host (calls go through Rust)");
 
-// Rust may contact exactly one URL, and only from ask.rs.
-const ALLOWED_URL = "https://api.openai.com/v1/responses";
+// Rust may contact exactly two URLs (Claude and OpenAI), and only from ask.rs.
+const ALLOWED_URLS = ["https://api.anthropic.com/v1/messages", "https://api.openai.com/v1/responses"];
 for (const f of rust) {
   const src = read(`src-tauri/src/${f}`).split("#[cfg(test)]")[0];
   const code = src.split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
   for (const m of code.matchAll(/https?:\/\/[^"\s)]+/g)) {
-    if (m[0] !== ALLOWED_URL) problems.push(`src-tauri/src/${f} contains URL ${m[0]} (only ${ALLOWED_URL} is allowed)`);
+    if (!ALLOWED_URLS.includes(m[0]) || f !== "ask.rs") problems.push(`src-tauri/src/${f} contains URL ${m[0]} (only the two API URLs, in ask.rs)`);
   }
   if (f !== "ask.rs" && /reqwest::/.test(code)) problems.push(`src-tauri/src/${f} uses reqwest (network code belongs in ask.rs only)`);
 }
@@ -68,4 +83,4 @@ if (problems.length) {
   console.error("Filesystem-access guard FAILED:\n - " + problems.join("\n - "));
   process.exit(1);
 }
-console.log("Filesystem-access guard passed: no file, shell or drive access.");
+console.log("Security guard passed: no file writes, reads only in shared folders, no programs but the browser, two API URLs.");

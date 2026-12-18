@@ -1,4 +1,6 @@
 mod ask;
+mod browser;
+mod folders;
 mod secret;
 mod sse;
 mod tts;
@@ -17,6 +19,23 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 type Store = Box<dyn secret::SecretStore>;
 
+/// One key per provider. Neither key is ever returned to the webview.
+struct Keys {
+    anthropic: Store,
+    openai: Store,
+}
+impl Keys {
+    fn get(&self, p: ask::Provider) -> &Store {
+        match p {
+            ask::Provider::Anthropic => &self.anthropic,
+            ask::Provider::OpenAi => &self.openai,
+        }
+    }
+}
+fn provider_arg(id: &str) -> Result<ask::Provider, String> {
+    ask::Provider::from_id(id).ok_or_else(|| "Unknown provider".to_string())
+}
+
 /// Frames are small on purpose: big enough to read a screen, small enough to stay fast.
 const FRAME_EDGE: u32 = 1280;
 const FRAME_QUALITY: u8 = 70;
@@ -27,6 +46,8 @@ const BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 const DETAIL_W: f64 = 680.0;
 const DETAIL_H: f64 = 450.0;
+const MODEL_W: f64 = 780.0;
+const MODEL_H: f64 = 520.0;
 
 /// Where ARS's own windows are (physical pixels, desktop coordinates), so they can be
 /// blanked out of its screen frames. ARS stays visible to your recordings and screen
@@ -164,21 +185,83 @@ fn stop_watch(app: AppHandle, w: State<Watch>) {
 
 // --- API key ------------------------------------------------------------------
 
-/// Is a key saved? The key itself is never returned to the webview.
+/// Is a key saved for this provider? The key itself is never returned to the webview.
 #[tauri::command]
-fn has_api_key(store: State<Store>) -> Result<bool, String> {
-    Ok(store.inner().get()?.is_some())
+fn has_api_key(keys: State<Keys>, provider: String) -> Result<bool, String> {
+    Ok(keys.get(provider_arg(&provider)?).get()?.is_some())
 }
 
 #[tauri::command]
-fn set_api_key(store: State<Store>, key: String) -> Result<(), String> {
-    let key = secret::validate_key(&key)?;
-    store.inner().set(&key)
+fn set_api_key(keys: State<Keys>, provider: String, key: String) -> Result<(), String> {
+    let p = provider_arg(&provider)?;
+    let key = secret::validate_key(p.id(), &key)?;
+    keys.get(p).set(&key)
 }
 
 #[tauri::command]
-fn clear_api_key(store: State<Store>) -> Result<(), String> {
-    store.inner().delete()
+fn clear_api_key(keys: State<Keys>, provider: String) -> Result<(), String> {
+    keys.get(provider_arg(&provider)?).delete()
+}
+
+// --- shared folders (read-only) and web pages ----------------------------------
+
+/// The folders shared with ARS, kept in Credential Manager (not in web storage).
+struct Folders(Store);
+impl Folders {
+    fn roots(&self) -> Result<Vec<std::path::PathBuf>, String> {
+        Ok(folders::parse_roots(self.0.get()?))
+    }
+}
+
+#[tauri::command]
+fn folders_list(f: State<Folders>) -> Result<Vec<String>, String> {
+    Ok(f.roots()?.iter().map(|p| folders::pretty(p)).collect())
+}
+
+/// Opens the Windows folder picker. Only a folder the person clicks gets shared.
+#[tauri::command]
+async fn folder_add(f: State<'_, Folders>) -> Result<Vec<String>, String> {
+    let picked = pick_folder().await?;
+    if let Some(dir) = picked {
+        let mut roots = f.roots()?;
+        if folders::add_root(&mut roots, &dir)? {
+            f.0.set(&folders::roots_json(&roots))?;
+        }
+    }
+    folders_list(f)
+}
+
+#[cfg(windows)]
+async fn pick_folder() -> Result<Option<std::path::PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(|| rfd::FileDialog::new().set_title("Share a folder with ARS (read-only)").pick_folder())
+        .await
+        .map_err(|_| "The folder picker closed unexpectedly.".to_string())
+}
+#[cfg(not(windows))]
+async fn pick_folder() -> Result<Option<std::path::PathBuf>, String> {
+    Err("Sharing folders is only supported on Windows.".into())
+}
+
+#[tauri::command]
+fn folder_remove(f: State<Folders>, path: String) -> Result<Vec<String>, String> {
+    let roots: Vec<_> = f.roots()?.into_iter().filter(|p| folders::pretty(p) != path).collect();
+    f.0.set(&folders::roots_json(&roots))?;
+    folders_list(f)
+}
+
+#[tauri::command]
+fn folder_list(f: State<Folders>, path: String) -> Result<String, String> {
+    folders::list(&f.roots()?, &path)
+}
+
+#[tauri::command]
+fn folder_read(f: State<Folders>, path: String) -> Result<String, String> {
+    folders::read(&f.roots()?, &path)
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    browser::open(&url)
 }
 
 // --- asking -------------------------------------------------------------------
@@ -194,33 +277,36 @@ enum AskEvent {
     Done,
 }
 
-/// Stream an answer from OpenAI using the stored key. With `frames`, the recent screen
-/// frames are attached to the question here in Rust; they never pass through the webview.
+/// Stream an answer using the stored key of the model's provider. With `frames`, the
+/// recent screen frames are attached to the question here in Rust; they never pass
+/// through the webview.
 #[tauri::command]
 async fn ask_stream(
-    store: State<'_, Store>,
+    keys: State<'_, Keys>,
     w: State<'_, Watch>,
     gen: State<'_, AskGen>,
-    mut body: serde_json::Value,
+    body: serde_json::Value,
     frames: bool,
     on_event: Channel<AskEvent>,
 ) -> Result<(), String> {
     let counter = gen.0.clone();
     let mine = counter.fetch_add(1, Ordering::SeqCst) + 1;
-    let key = store
-        .inner()
+    let req = ask::parse_request(&body)?;
+    let key = keys
+        .get(req.provider)
         .get()?
-        .ok_or_else(|| "Add your OpenAI API key in Settings first.".to_string())?;
+        .ok_or_else(|| format!("Add your {} API key in Settings first.", req.provider.name()))?;
     w.annotation_allowed.store(false, Ordering::SeqCst);
+    let mut picked = Vec::new();
     if frames && w.on.load(Ordering::SeqCst) {
-        let picked = w.ring.lock().map_err(|_| "watch buffer unavailable")?.select(w.now_ms());
+        picked = w.ring.lock().map_err(|_| "watch buffer unavailable")?.select(w.now_ms());
         w.annotation_allowed.store(!picked.is_empty(), Ordering::SeqCst);
-        watch::attach_frames(&mut body, &picked)?;
     }
     let mut thinking_sent = false;
     ask::stream(
         &key,
-        &body,
+        &req,
+        &picked,
         || counter.load(Ordering::SeqCst) != mine,
         |d| {
             let _ = match d {
@@ -342,8 +428,8 @@ fn set_bar_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Show explanation box `n`. Box 1 is the main explanation (top right). Boxes 2 and 3 hold
-/// zoomed-in sub-concepts: created on first use, smaller, stacked to the left of box 1.
+/// Show explanation box `n`. Box 1 is the quick explanation (top right). Box 2 holds the
+/// detailed 3D model, box 3 a close-up: created on first use, to the left of box 1.
 #[tauri::command]
 fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
     if n <= 1 {
@@ -357,7 +443,8 @@ fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
         Some(w) => w,
         None => tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("board.html".into()))
             .title(format!("ARS board {n}"))
-            .inner_size(DETAIL_W, DETAIL_H)
+            // Window 2 holds the detailed 3D model, so it gets a bit more room.
+            .inner_size(if n == 2 { MODEL_W } else { DETAIL_W }, if n == 2 { MODEL_H } else { DETAIL_H })
             .min_inner_size(420.0, 280.0)
             .decorations(false)
             .transparent(true)
@@ -514,7 +601,11 @@ fn navigation_allowed(url: &tauri::Url) -> bool {
 
 pub fn run() {
     tauri::Builder::default()
-        .manage(secret::default_store())
+        .manage(Folders(secret::default_store("allowed-folders")))
+        .manage(Keys {
+            anthropic: secret::default_store("anthropic-api-key"),
+            openai: secret::default_store("openai-api-key"),
+        })
         .manage(Watch {
             on: Arc::new(AtomicBool::new(false)),
             ring: Arc::new(Mutex::new(watch::FrameRing::new(watch::RING_CAP))),
@@ -575,6 +666,12 @@ pub fn run() {
             start_watch,
             stop_watch,
             show_screen_marks,
+            folders_list,
+            folder_add,
+            folder_remove,
+            folder_list,
+            folder_read,
+            open_url,
             clear_screen_marks,
             show_board,
             open_board,

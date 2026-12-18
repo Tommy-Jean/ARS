@@ -19,9 +19,23 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   }
 }
 
-export const hasApiKey = () => call<boolean>("has_api_key");
-export const setApiKey = (key: string) => call<void>("set_api_key", { key });
-export const clearApiKey = () => call<void>("clear_api_key");
+export type ProviderId = "anthropic" | "openai";
+/** Which provider (and key) a model ID uses: claude-… → Anthropic, gpt-… → OpenAI. */
+export const providerOf = (model: string): ProviderId => (/^gpt-/i.test(model) ? "openai" : "anthropic");
+export const PROVIDER_NAME: Record<ProviderId, string> = { anthropic: "Claude", openai: "OpenAI" };
+
+export const hasApiKey = (provider: ProviderId) => call<boolean>("has_api_key", { provider });
+export const setApiKey = (provider: ProviderId, key: string) => call<void>("set_api_key", { provider, key });
+export const clearApiKey = (provider: ProviderId) => call<void>("clear_api_key", { provider });
+
+/** Shared folders (read-only). Adding one always goes through the Windows folder picker. */
+export const foldersList = () => call<string[]>("folders_list");
+export const folderAdd = () => call<string[]>("folder_add");
+export const folderRemove = (path: string) => call<string[]>("folder_remove", { path });
+export const folderList = (path: string) => call<string>("folder_list", { path });
+export const folderRead = (path: string) => call<string>("folder_read", { path });
+/** Open a web page in Firefox (or the default browser). */
+export const openUrl = (url: string) => call<void>("open_url", { url });
 
 export const startWatch = () => call<void>("start_watch");
 export const stopWatch = () => call<void>("stop_watch");

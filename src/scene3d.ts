@@ -6,6 +6,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Color, Obj3, V3 } from "./protocol";
 import { safeFunction } from "./plot";
 import { motionPose, type Axis, type Group3, type Motion3, type Section3 } from "./motion3d";
+import { buildPart, partMaterials, partMotion } from "./parts3d";
 
 const HEX: Record<Color, number> = {
   orange: 0xff9a2e, amber: 0xffc857, red: 0xff5a3c, blue: 0x6cb6ff, green: 0x7ddc8c, white: 0xffeedd, dim: 0x8a6a50,
@@ -189,6 +190,17 @@ function build(o: Obj3): THREE.Object3D | null {
   return obj;
 }
 
+function withLabel(obj:THREE.Object3D,o:Obj3):THREE.Object3D{
+  obj.updateMatrixWorld(true);
+  const box=new THREE.Box3().setFromObject(obj);
+  if(box.isEmpty())return obj;
+  const wrap=new THREE.Group(),sprite=label(o.t!,o.c==="orange"||o.c==="amber"?"white":o.c);
+  const centre=box.getCenter(new THREE.Vector3());
+  sprite.position.set(centre.x,box.max.y+0.35,centre.z);
+  wrap.add(obj,sprite);
+  return wrap;
+}
+
 export class Scene3D {
   readonly el: HTMLDivElement;
   private renderer: THREE.WebGLRenderer;
@@ -239,8 +251,11 @@ export class Scene3D {
           const particle=new THREE.Mesh(geom,mat);particle.position.copy(curve.getPointAt(i/(o.count??12)));group.add(particle);return particle;
         });
         this.flows.push({curve,particles,period:o.period??3});obj=group;
-      }else obj=build(o);
+      }else if(o.type==="part")obj=this.part(o);
+      else obj=build(o);
       if (!obj) continue;
+      // A name on any object becomes a label that sits on top of it and moves with it.
+      if(o.t&&o.type!=="label")obj=withLabel(obj,o);
       if(o.repeat){
         const copies=new THREE.Group(),centre=vec(o.repeat.center),axis=axisVec(o.repeat.axis);
         for(let i=0;i<o.repeat.count;i++){
@@ -266,7 +281,10 @@ export class Scene3D {
     const centre = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
     const radius = box.isEmpty() ? 3 : Math.max(0.5, box.getSize(new THREE.Vector3()).length() / 2);
     if (camera) this.camera.position.set(...camera);
-    else this.camera.position.copy(centre).add(new THREE.Vector3(0.9, 0.65, 1.25).normalize().multiplyScalar(radius * 2.6));
+    else this.camera.position.copy(centre).add(new THREE.Vector3(0.9, 0.65, 1.25).normalize().multiplyScalar(radius * 2.1));
+    // Labels stay readable on big models: grow them with the size of the scene.
+    const grow = Math.max(1, radius / 3.2);
+    if (grow > 1) this.scene.traverse((o) => { if ((o as THREE.Sprite).isSprite) o.scale.multiplyScalar(grow); });
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.copy(centre);
     this.controls.enableDamping = true;
@@ -285,6 +303,21 @@ export class Scene3D {
       this.renderer.render(this.scene, this.camera);
     };
     this.raf=requestAnimationFrame(loop);
+  }
+
+  /** A library part: placed, turned and scaled as asked, with its own motion inside. */
+  private part(o:Obj3):THREE.Object3D|null{
+    if(!o.name)return null;
+    const outer=new THREE.Group();outer.position.copy(vec(o.p));
+    if(o.rot)outer.rotation.set(...radians(o.rot));
+    outer.scale.setScalar(o.s??1);
+    const inner=buildPart(o.name,o,partMaterials(material(o)));
+    const motion=partMotion(o);
+    if(motion){
+      const moving=new THREE.Group();moving.add(inner);outer.add(moving);
+      this.motions.push({group:moving,spec:{id:"part",p:[0,0,0],rot:[0,0,0],motion},motion});
+    }else outer.add(inner);
+    return outer;
   }
 
   private animateParts(){
@@ -312,6 +345,28 @@ export class Scene3D {
     this.renderer.setSize(ww,hh,false);
     this.camera.aspect = ww / hh;
     this.camera.updateProjectionMatrix();
+    this.spreadLabels(ww,hh);
+  }
+
+  /** Lift labels that would cover each other (as seen from the starting camera). */
+  private spreadLabels(ww:number,hh:number){
+    const sprites:THREE.Sprite[]=[];
+    this.scene.traverse(o=>{if((o as THREE.Sprite).isSprite)sprites.push(o as THREE.Sprite);});
+    if(sprites.length<2)return;
+    this.camera.updateMatrixWorld(true);this.scene.updateMatrixWorld(true);
+    const right=new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld,0);
+    const rect=(s:THREE.Sprite)=>{
+      const c=s.getWorldPosition(new THREE.Vector3()),half=right.clone().multiplyScalar(s.scale.x/2);
+      const a=c.clone().sub(half).project(this.camera),b=c.clone().add(half).project(this.camera),m=c.clone().project(this.camera);
+      const w=Math.abs(b.x-a.x)*ww/2,h=w*s.scale.y/s.scale.x;
+      return {x:(m.x+1)*ww/2-w/2,y:(1-m.y)*hh/2-h/2,w,h};
+    };
+    const placed:{x:number;y:number;w:number;h:number}[]=[];
+    const hits=(r:{x:number;y:number;w:number;h:number})=>placed.some(p=>r.x<p.x+p.w&&p.x<r.x+r.w&&r.y<p.y+p.h&&p.y<r.y+r.h);
+    for(const s of sprites){
+      for(let tries=0;tries<6&&hits(rect(s));tries++){s.position.y+=s.scale.y*1.15;s.updateMatrixWorld(true);}
+      placed.push(rect(s));
+    }
   }
 
   /** Show objects in order as f goes 0 -> 1; each one grows in. */

@@ -3,34 +3,49 @@
 A live teacher and visual explainer. Talk to it, let it look at your screen, and it explains
 out loud while it draws the idea (diagrams, animations, and boxes pointing at things on your screen).
 
-**Status: v0.** Windows desktop app built with Tauri 2 + TypeScript. OpenAI GPT-6.2 Sol is the brain.
+**Status: v0.** Windows desktop app built with Tauri 2 + TypeScript. Claude Haiku 5.5 (thinking off) is the brain;
+✦ Go deeper uses Claude Sonnet 5.5. GPT models still work with an OpenAI key.
 **Working on this code (human or AI agent)? Read [AGENTS.md](AGENTS.md) first**: rules, decisions and next steps.
 
 ## How it works
 
 ```
- the orb (always on top)                   explanation boxes (always on top)
-   click / Ctrl+Alt+A / "Hey ARS"          ┌ title ··· ✦ Go deeper ✕ ┐  ┌ box 2 (PAGE) ┐
-   → listens (local Moonshine)             │  pen draws each sentence │  │              │
-   → starts watching the screen            │  while it is spoken      │  │              │
-                                           └──────────────────────────┘  └──────────────┘
- question ─> Rust: key from Credential Manager + relevant screen frames ─> OpenAI (streaming)
-          <─ TITLE / SAY / DRAW / PAGE lines
-             SAY  → local Kokoro voice, sentence by sentence (next one generated while this one plays)
-             DRAW → queued with its sentence, drawn across exactly the time that sentence takes
-             PAGE → continues on a second box
+ the orb (always on top)            window 2: the 3D model          window 1: the quick picture
+   click / Ctrl+Alt+A / "Hey ARS"   ┌──────────────────────────┐    ┌──────────────────────────┐
+   → instant clip ("Okay, Tommy.")  │ built from ready-made    │    │ simple diagram, drawn    │
+   → listens (local Moonshine)      │ parts, appears as soon   │    │ while each sentence is   │
+   → starts watching the screen     │ as it arrives            │    │ spoken                   │
+                                    └──────────────────────────┘    └──────────────────────────┘
+ question ─> Rust: key from Credential Manager + relevant screen frames ─> Claude (streaming)
+          <─ TITLE, SAY + simple DRAW (window 1) … MODEL + 3D DRAW (window 2) … SAY about the model
+             SAY   → local Kokoro voice, sentence by sentence (next one generated while this one plays)
+             DRAW  → queued with its sentence, drawn across exactly the time that sentence takes
+             MODEL → window 2 opens at once; its 3D drawing doesn't wait for the voice
 ```
 
 - **Rich visuals**: auto-laid-out diagrams (dagre), 2,500 line icons (Lucide), typeset formulas incl. chemistry
   (MathJax via tex2svg-webworker), function plots (math.js sandbox), bar charts, live 3D models (three.js)
   and detailed illustrations the model draws as SVG (sanitised). Drawn with the pen.
-- **AI-authored animated scenes**: generic 3D lofted meshes, swept curves, custom colors, radial repetition, nested moving groups, keyframes, illustrative path particles, and local play/pause/speed controls. Sol describes these as validated JSON; no executable model output or external assets. Motion is schematic unless a physics preset is used.
+- **3D parts library** (`src/parts3d.ts`): gear, piston, conrod, crankshaft, valve, propeller, fan, turbine, wing, wheel,
+  bolt, nozzle, tank, battery, motor, magnet, lens, coil, pipe. The model writes `{"type":"part","name":"fan","move":"spin"}`
+  instead of hundreds of coordinates: faster to generate, better looking. Parts spin, pump or swing; labels follow them.
+- **AI-authored animated scenes**: generic 3D lofted meshes, swept curves, custom colors, radial repetition, nested moving groups, keyframes, illustrative path particles, and local play/pause/speed controls. The model describes these as validated JSON; no executable model output or external assets. Motion is schematic unless a physics preset is used.
 - **Follow-ups keep the drawings**: KEEP adds to the boards on screen, TITLE (new subject) wipes them.
 - **Personality**: editable in Settings.
 - **Sub-concepts get their own window**: ZOOM opens explanation box 2 or 3, BACK returns to the overview.
 - **Memory**: the conversation is kept across restarts (↺ starts a new topic); facts you ask ARS to remember are
   kept as notes (Settings shows and forgets them).
-- **Responsive, progressive explanations**: GPT-6.2 Sol uses low reasoning effort for normal turns and medium for ✦ Go deeper. It can speak a useful first sentence and sketch the core idea while the same stream generates the detailed 3D scene. The scene replaces the sketch only when ready. Board Stats measures first SAY, playback and DRAW, accepted/rejected commands and rendering skips. Standard API processing, not premium fast mode.
+- **Speed first**: an instant pre-made clip in ARS's own voice plays the moment you finish asking; Haiku answers with
+  thinking off and a prompt half the old size. Haiku writes far faster than ARS speaks, so it finishes the spoken
+  explanation and simple diagram in a second or two, then builds the 3D model for window 2 while the voice is still talking.
+- **Speed timer**: every answer shows, in the boards' diagnostics, when the clip played, the API's first text, first SAY,
+  when the voice started, window 1's first drawing, when the 3D model arrived, and when the answer was complete.
+- **Context**: ARS remembers what it drew. Older answers are kept as "DREW 3D model: Fan, Turbine…" lines, and every
+  question says what's in window 1 and window 2 right now, so "make the fan red" works.
+- **Web pages**: OPEN <url> opens a page in Firefox (or the default browser). If you asked for a site it opens at once;
+  otherwise ARS shows an "Open site ↗" button.
+- **Shared folders (read-only)**: add folders in Settings with the Windows folder picker. ARS can then LIST and READ
+  text files inside them (never anywhere else, never writing, never files that look like passwords or keys).
 - **Voice**: Kokoro-82M on your PC, run natively in Rust (George, Fable, Emma, Heart). Continues with captions if the natural voice is temporarily unavailable.
 - **Ears**: Moonshine on your PC, with a voice-activity detector. "Hey ARS" is matched on short local
   transcripts; audio never leaves the PC. Say "Hey ARS, what is…" in one breath, or pause after "Hey ARS".
@@ -39,11 +54,12 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
 - Code: `src/main.ts` (orb window), `src/orb.ts` (pixel orb), `src/speaker.ts` + `src-tauri/src/tts.rs` (voice),
   `src/mic.ts`, `src/vad.ts`, `src/wake.ts`, `src/asr.worker.ts` (ears), `src/choreo.ts` (speech ↔ drawing sync),
   `src/board.ts` (pen), `src/scene3d.ts` (3D), `src/svgclean.ts`, `src/boxes.ts`, `src/memory.ts`, `src/protocol.ts`,
-  `src/prompt.ts`, `src/session.ts`. Rust: `lib.rs`, `ask.rs`, `sse.rs`, `watch.rs`, `secret.rs`, `tts.rs`.
+  `src/prompt.ts`, `src/session.ts`, `src/parts3d.ts`, `src/describe.ts`. Rust: `lib.rs`, `ask.rs`, `sse.rs`, `watch.rs`,
+  `secret.rs`, `tts.rs`, `folders.rs` (read-only shared folders), `browser.rs` (Firefox).
 
 ## Run it
 
-Needs Node 20+, Rust, and an OpenAI API key (entered in the app's ⚙ Settings).
+Needs Node 20+, Rust, and a Claude API key (entered in the app's ⚙ Settings; an OpenAI key is optional, for GPT models).
 
 ```bash
 npm install
@@ -54,11 +70,11 @@ npx tauri dev       # the desktop app
 npx tauri build     # Windows installer (NSIS)
 ```
 
-CI builds the Windows installer: **Actions → Build (Windows) → ARS-windows-installer**. No standalone web build is produced unless explicitly requested. Obtain a project API key from the OpenAI API dashboard and enter it only in ARS Settings, not chat. The previous Claude key is left intact in Windows Credential Manager, but not used by this version.
+CI builds the Windows installer: **Actions → Build (Windows) → ARS-windows-installer**. No standalone web build is produced unless explicitly requested. Enter API keys only in ARS Settings, never in a chat. A Claude key saved by an earlier ARS version is picked up again automatically (same Credential Manager entry).
 
 ## Visual testing playground (no API key, no installer)
 
-The playground opens with a four-stroke engine cutaway. The Animated axial turbine example exercises the same general-purpose scene commands Sol can emit for an unfamiliar mechanism; it is not a third preset. Drag to orbit, zoom, pause, select a stroke, or scrub the crank angle. A pendulum experiment lets you change length and gravity. These same offline simulations are available to the live tutor via the validated `sim` command. Both are idealized teaching models, not engineering-grade simulations. The prompt now chooses visual media by learning goal rather than filling the board with pen marks.
+The playground opens with a four-stroke engine cutaway. The Animated axial turbine example exercises the same general-purpose scene commands the model can emit for an unfamiliar mechanism; it is not a third preset. Drag to orbit, zoom, pause, select a stroke, or scrub the crank angle. A pendulum experiment lets you change length and gravity. These same offline simulations are available to the live tutor via the validated `sim` command. Both are idealized teaching models, not engineering-grade simulations. The prompt now chooses visual media by learning goal rather than filling the board with pen marks.
 
 The playground source remains available for explicitly requested offline visual testing. It is not built or uploaded in the standard Windows workflow.
 
@@ -75,11 +91,16 @@ The playground source remains available for explicitly requested offline visual 
 - Quit: ✕ on the orb, the tray icon → Quit ARS, or Ctrl+Alt+Q.
 - Temporary click-through circles and arrows on the primary display are available for screen-dependent questions. Planned: saved lessons and photo-style image generation.
 
-## Security: no file or drive access
+## Security
 
-ARS has no file, shell or dialog plugins and no filesystem code, so it cannot read or write any drive.
-It also blocks file drag-and-drop, blocks webview navigation to anything but its own UI (including
-`file:///D:/…`), and the webview has no network access at all: its CSP allows no hosts. Only Rust
-(`ask.rs`) talks to the network, to one hard-coded URL, and the API key is never sent to the webview. Screen capture is the
-primary display only. `npm run check:no-fs` enforces this in CI. Note this is a property of the app's code,
-not an operating-system sandbox: for a hard guarantee, run it under a Windows account or sandbox without access to other drives.
+- **Files**: ARS never writes, renames or deletes files. It reads only inside the folders you share in Settings
+  (added only through the Windows folder picker, so nothing can add one behind your back), with every path resolved
+  and checked, files over 200 KB cut short, and anything that looks like a password or key refused. The list of shared
+  folders is kept in Windows Credential Manager, out of the webview's reach. With no folder shared, ARS can't see any file.
+- **Programs**: the only program ARS can start is Firefox (or the default browser, via explorer.exe) with one checked
+  http(s) address. No shell.
+- **Network**: the webview has no network access (its CSP allows no hosts). Only Rust (`ask.rs`) goes online, to two
+  hard-coded URLs (Claude and OpenAI), and the keys never reach the webview.
+- It blocks file drag-and-drop and webview navigation to anything but its own UI. Screen capture is the primary display only.
+- `npm run check:no-fs` enforces all of this in CI. This is a property of the app's code, not an operating-system
+  sandbox.

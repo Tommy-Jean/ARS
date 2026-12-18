@@ -36,7 +36,21 @@ describe("runAnswer", () => {
       body: {}, frames: false, now: () => (t += 250),
       stream: fakeStream(["SAY a\n", "SAY b\n"]), onCmd: () => {},
     });
-    expect(res.firstMs).toBe(250);
+    expect(res.firstTokenMs).toBe(250);
+    expect(res.firstMs).toBe(500);
+  });
+
+  it("times the 3D model: the first drawing after MODEL", async () => {
+    let t = 0;
+    const res = await runAnswer({
+      body: {}, frames: false, now: () => (t += 100), onCmd: () => {},
+      stream: fakeStream([
+        'TITLE Jet\nSAY Air goes in.\nDRAW {"k":"text","p":[80,100],"t":"Air"}\n',
+        'MODEL Jet engine\nDRAW {"k":"scene3d","area":[20,20,960,560],"objects":[{"type":"part","name":"fan","n":18}]}\nSAY Look at the fan.\n',
+      ]),
+    });
+    expect(res.firstSayMs).toBe(300);
+    expect(res.modelMs).toBe(500);
   });
 
   it("distinguishes arrival of a visual from the first line and counts rejected DRAWs and scene parts", async () => {
@@ -49,10 +63,11 @@ describe("runAnswer", () => {
         'DRAW {invalid}\nDRAW {"k":"text","p":[80,100],"t":"Lift"}\n'
       ])
     });
-    expect(res.firstMs).toBe(100);
-    expect(res.firstSayMs).toBe(200);
-    expect(res.visual.firstDrawMs).toBe(300);
-    expect(res.visual.firstRichMs).toBe(400);
+    expect(res.firstTokenMs).toBe(100);
+    expect(res.firstMs).toBe(200);
+    expect(res.firstSayMs).toBe(300);
+    expect(res.visual.firstDrawMs).toBe(400);
+    expect(res.visual.firstRichMs).toBe(500);
     expect(res.visual.kinds).toEqual({scene3d:1,text:1});
     expect(res.visual.sceneParts).toBe(1);
     expect(res.visual.droppedSceneParts).toBe(1);

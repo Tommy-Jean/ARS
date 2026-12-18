@@ -22,6 +22,7 @@
       <div id="side">
         <div id="bubble" class="bubble" hidden>
           <p id="caption"></p>
+          <button type="button" id="open-link" class="link-btn" hidden></button>
           <div class="foot"><span id="status"></span><span id="meter"><i></i></span></div>
         </div>
         <form id="ask-form" class="bubble" hidden>
@@ -29,11 +30,16 @@
         </form>
         <form id="settings" class="bubble settings" hidden>
           <h3>ARS settings</h3>
-          <label>OpenAI API key
-            <input id="api-key" type="password" placeholder="sk-…" autocomplete="off" />
+          <label>Claude API key (the brain)
+            <input id="api-key" type="password" placeholder="sk-ant-…" autocomplete="off" />
           </label>
           <p id="key-status" class="note"></p>
-          <button type="button" id="remove-key" hidden>Remove saved key</button>
+          <button type="button" id="remove-key" hidden>Remove Claude key</button>
+          <label>OpenAI API key (optional, for GPT models)
+            <input id="openai-key" type="password" placeholder="sk-…" autocomplete="off" />
+          </label>
+          <p id="openai-key-status" class="note"></p>
+          <button type="button" id="remove-openai-key" hidden>Remove OpenAI key</button>
           <div class="two">
             <label>Voice <select id="voice"></select></label>
             <label>Voice speed <input id="rate" type="range" min="0.7" max="1.5" step="0.05" /></label>
@@ -44,16 +50,19 @@
           <pre id="check-out" class="check-out" hidden></pre>
           <div class="two">
             <label>Interactive model <input id="fast-model" list="ars-models" type="text" spellcheck="false" /></label>
-            <datalist id="ars-models"><option value="gpt-6.2-sol">GPT-6.2 Sol</option></datalist>
+            <datalist id="ars-models"><option value="claude-haiku-5-5">Claude Haiku 5.5 (fastest)</option><option value="claude-sonnet-5-5">Claude Sonnet 5.5</option><option value="claude-opus-5-5">Claude Opus 5.5</option><option value="gpt-6.2-sol">GPT-6.2 Sol</option></datalist>
             <label>Deep model <input id="deep-model" list="ars-models" type="text" spellcheck="false" /></label>
           </div>
+          <label>Folders ARS can read (read-only)</label>
+          <ul id="folders" class="folders"></ul>
+          <button type="button" id="add-folder">+ Share a folder…</button>
           <label>What ARS remembers about you</label>
           <pre id="notes" class="check-out"></pre>
           <button type="button" id="forget-notes" hidden>Forget these</button>
           <label>Style
             <select id="mode"><option value="teach">Teach me</option><option value="ideas">Think with me</option></select>
           </label>
-          <p class="note">Your key stays in Windows Credential Manager. Voice and speech recognition run on this PC; OpenAI receives your question, recent conversation and relevant screen context only when needed.</p>
+          <p class="note">Your keys stay in Windows Credential Manager. Voice and speech recognition run on this PC. Claude (or OpenAI, for GPT models) receives your question, the recent conversation, screen context when it helps, and files ARS reads from the folders you share. ARS can never change or delete your files.</p>
           <div class="actions"><button type="button" id="cancel-settings">Cancel</button><button type="submit" class="primary">Save</button></div>
         </form>
       </div>

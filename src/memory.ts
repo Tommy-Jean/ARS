@@ -1,19 +1,19 @@
 // What ARS remembers: the recent conversation (so follow-ups build on earlier answers, even after
 // a restart) and notes the user asked it to keep. Stored in the app's own web storage.
 import type { Turn } from "./prompt";
+import { compactAnswer } from "./describe";
 
 export type MemStore = Pick<Storage, "getItem" | "setItem">;
 
 const KEY = "ars.memory.v1";
 const MAX_EXCHANGES = 12;
-const MAX_ANSWER_CHARS = 6000;
+const MAX_ANSWER_CHARS = 8000;
 const MAX_NOTES = 40;
 
 type Saved = { history: Turn[]; notes: string[] };
 
-/** Older answers keep what was said and the structure, not every drawing coordinate. */
-const compact = (raw: string) =>
-  raw.split("\n").filter((l) => /^(TITLE|KEEP|SAY|PAGE|ZOOM|FOCUS|BACK)\b/.test(l)).join("\n");
+/** Older answers keep what was said, the structure, and a DREW line per drawing. */
+const compact = compactAnswer;
 
 export class Memory {
   private data: Saved;
@@ -42,7 +42,10 @@ export class Memory {
 
   addExchange(question: string, answer: string): void {
     const h = this.data.history.map((t) => (t.role === "assistant" ? { ...t, text: compact(t.text) || t.text.slice(0, 400) } : t));
-    h.push({ role: "user", text: question.slice(0, 2000) }, { role: "assistant", text: answer.slice(0, MAX_ANSWER_CHARS) });
+    // The latest answer is kept whole (so "make the fan red" can edit the exact model), unless
+    // it's too long to keep whole: then it's compacted too, never cut mid-drawing.
+    const latest = answer.length <= MAX_ANSWER_CHARS ? answer : compact(answer).slice(0, MAX_ANSWER_CHARS);
+    h.push({ role: "user", text: question.slice(0, 2000) }, { role: "assistant", text: latest });
     this.data.history = h.slice(-MAX_EXCHANGES * 2);
     this.save();
   }

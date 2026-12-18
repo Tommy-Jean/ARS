@@ -1,4 +1,5 @@
-//! Server-sent events from the OpenAI Responses API, parsed incrementally.
+//! Server-sent events from the Anthropic Messages and OpenAI Responses APIs, parsed incrementally.
+//! The two families use different event names, so one interpreter handles both.
 //! Pure code: no network, so it is unit-tested on any OS.
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +54,15 @@ pub fn interpret(ev: &SseEvent) -> Delta {
         return Delta::Other;
     };
     match v["type"].as_str().unwrap_or(ev.event.as_str()) {
+        // Anthropic Messages
+        "content_block_delta" => match v["delta"]["type"].as_str() {
+            Some("text_delta") => Delta::Text(v["delta"]["text"].as_str().unwrap_or("").to_string()),
+            Some("thinking_delta") | Some("signature_delta") => Delta::Thinking,
+            _ => Delta::Other,
+        },
+        "content_block_start" if v["content_block"]["type"] == "thinking" => Delta::Thinking,
+        "message_stop" => Delta::Stop,
+        // OpenAI Responses
         "response.output_text.delta" => Delta::Text(v["delta"].as_str().unwrap_or("").to_string()),
         "response.output_item.added" if v["item"]["type"] == "reasoning" => Delta::Thinking,
         "response.reasoning_summary_text.delta" => Delta::Thinking,
@@ -65,8 +75,10 @@ pub fn interpret(ev: &SseEvent) -> Delta {
                 _ => "The answer was incomplete. Please try again.",
             }.into())
         }
-        "response.failed" | "error" => Delta::Error("The response failed. Check your API project and try again.".into()),
         "response.refusal.delta" => Delta::Error("The model declined this request.".into()),
+        // Both. Raw error text is never relayed (it can quote the key).
+        "error" if v["error"]["type"] == "overloaded_error" => Delta::Error("The model is overloaded right now. Please retry.".into()),
+        "response.failed" | "error" => Delta::Error("The response failed. Please try again.".into()),
         _ => Delta::Other,
     }
 }
@@ -122,5 +134,15 @@ mod tests {
         assert!(matches!(err, Delta::Error(ref m) if !m.contains("SECRET")));
         assert_eq!(interpret(&ev("ping", r#"{"type":"ping"}"#)), Delta::Other);
         assert_eq!(interpret(&ev("x", "not json")), Delta::Other);
+    }
+
+    #[test]
+    fn understands_anthropic_events_too() {
+        let ev = |event: &str, data: &str| SseEvent { event: event.into(), data: data.into() };
+        assert_eq!(interpret(&ev("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"SAY hi"}}"#)), Delta::Text("SAY hi".into()));
+        assert_eq!(interpret(&ev("content_block_delta", r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hm"}}"#)), Delta::Thinking);
+        assert_eq!(interpret(&ev("message_stop", r#"{"type":"message_stop"}"#)), Delta::Stop);
+        let err = interpret(&ev("error", r#"{"type":"error","error":{"type":"api_error","message":"sk-ant-SECRET"}}"#));
+        assert!(matches!(err, Delta::Error(ref m) if !m.contains("SECRET")));
     }
 }
