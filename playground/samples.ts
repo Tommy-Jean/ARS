@@ -106,4 +106,45 @@ export const samples: Sample[] = [
       draw({k:"sim",preset:"pendulum",area:[25,25,950,550],length:1.5,gravity:9.8})
     )
   },
+  {
+    name: "Animated axial turbine",
+    description: "Generic scene commands · custom lofted blades · radial repetition · moving groups and flow",
+    source: lesson(
+      "TITLE How an axial turbine works",
+      "SAY A turbine turns fluid energy into rotation.",
+      draw({
+        k:"scene3d",area:[30,30,940,490],spin:false,camera:[4.7,3.3,8.8],
+        groups:[{id:"stator",p:[-.85,0,0]},{id:"rotor",p:[.7,0,0],motion:{type:"rotate",axis:"x",period:4}}],
+        objects:[
+          {type:"tube",p:[0,0,0],r:2.13,inner:2.0,h:4.1,arc:225,rot:[0,0,-90],hex:"#748493",finish:"metal"},
+          {type:"tube",p:[-1.98,0,0],r:2.28,inner:1.99,h:.19,arc:225,rot:[0,0,-90],hex:"#aebfcb",finish:"metal"},
+          {type:"tube",p:[1.98,0,0],r:2.28,inner:1.99,h:.19,arc:225,rot:[0,0,-90],hex:"#aebfcb",finish:"metal"},
+          {type:"cylinder",group:"rotor",p:[.4,0,0],r:.28,h:6.6,rot:[0,0,-90],hex:"#c4cbd5",finish:"metal"},
+          {type:"tube",group:"stator",p:[0,0,0],r:.58,inner:.34,h:.56,rot:[0,0,-90],hex:"#4fafe1",finish:"metal"},
+          {type:"loft",group:"stator",hex:"#63b8ed",finish:"metal",repeat:{axis:"x",count:11},sections:[
+            {y:.55,pts:[[-.39,-.16],[-.18,-.18],[.1,-.07],[.36,.23],[.28,.32],[.06,.18],[-.18,.03],[-.36,-.08]]},
+            {y:1.28,pts:[[-.38,-.22],[-.16,-.24],[.12,-.1],[.36,.22],[.28,.3],[.03,.15],[-.2,-.03],[-.36,-.14]]},
+            {y:1.99,pts:[[-.32,-.19],[-.1,-.22],[.12,-.08],[.33,.2],[.25,.27],[.04,.12],[-.16,-.01],[-.3,-.1]]}
+          ]},
+          {type:"cylinder",group:"rotor",r:.61,h:.59,rot:[0,0,-90],hex:"#b3a184",finish:"metal"},
+          {type:"loft",group:"rotor",hex:"#e9b85f",finish:"metal",repeat:{axis:"x",count:12},sections:[
+            {y:.58,pts:[[-.37,.19],[-.18,.25],[.08,.15],[.35,-.19],[.29,-.27],[.04,-.1],[-.2,.06],[-.35,.11]]},
+            {y:1.25,pts:[[-.32,.24],[-.13,.27],[.13,.14],[.35,-.2],[.28,-.26],[.04,-.06],[-.16,.1],[-.31,.16]]},
+            {y:1.93,pts:[[-.25,.29],[-.12,.3],[.12,.15],[.28,-.12],[.23,-.2],[.03,-.04],[-.12,.14],[-.24,.23]]}
+          ]},
+          {type:"flow",pts:[[-4,1.25,.5],[-2,1.25,.5],[-.9,1.15,.7],[.1,1.05,.95],[1.3,1.18,.6],[3.9,1.25,.5]],hex:"#78d9ff",r:.07,count:16,period:3.6},
+          {type:"flow",pts:[[-4,-.9,.95],[-2,-.9,.95],[-.9,-.7,1.15],[.1,-.4,1.25],[1.3,-.85,1],[3.9,-.9,.95]],hex:"#78d9ff",r:.055,count:14,period:3.6},
+          {type:"label",p:[-3.15,2.13,.2],t:"INLET",c:"blue"},
+          {type:"label",p:[-.85,2.55,.1],t:"FIXED VANES",c:"blue"},
+          {type:"label",p:[1,2.35,.2],t:"ROTOR BLADES",c:"amber"},
+          {type:"label",p:[3.1,-.5,.45],t:"SHAFT",c:"white"},
+          {type:"label",p:[3.15,1.8,.2],t:"OUTLET",c:"white"}
+        ]
+      }),
+      "SAY The blue stationary vanes direct the flow onto the golden moving blades, which drive the shaft.",
+      draw({k:"text",p:[45,550],t:"Blue: fixed vanes and illustrative flow  ·  Gold: rotating blades",s:22,c:"white"}),
+      "SAY Change the animation speed or pause it to inspect the simplified mechanism.",
+      draw({k:"text",p:[45,579],t:"One turbine stage · schematic motion, not a fluid simulation",s:18,c:"dim"})
+    )
+  },
 ];

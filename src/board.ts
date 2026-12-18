@@ -297,7 +297,7 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
       return mathPrims(c.tex, c.p[0], c.p[1], c.s, c.c);
     case "sim": return [{ t: "simulation", cmd: c, activated: false, wt: 300 }];
     case "scene3d": {
-      const s3 = new Scene3D(c.objects, c.camera, c.spin);
+      const s3 = new Scene3D(c.objects, c.camera, c.spin, c.groups);
       s3.reveal(0);
       scenes.push({ s3, area: c.area });
       while (scenes.length > 3) scenes.shift()!.s3.dispose(); // WebGL contexts are limited

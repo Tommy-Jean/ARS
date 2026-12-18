@@ -72,7 +72,7 @@ Rust (src-tauri/src): lib.rs commands, windows, tray, hotkey, quit; ask.rs + sse
 The model answers in a line protocol, one command per line (full spec and examples in `src/prompt.ts`):
 `TITLE`/`KEEP` (first line), `SAY <sentence>`, `DRAW <json>`, `PAGE`, `ZOOM`, `BACK`, `NOTE`.
 DRAW kinds: graph, icon, math, plot, bars, sim, scene3d, svg, box, line, arrow, rect, circle, curve, path, text, clear.
-Every DRAW is validated and clamped in `protocol.ts` before it reaches the board.
+Every DRAW is validated and clamped in `protocol.ts` before it reaches the board. Generic 3D animation uses bounded JSON geometry, groups, radial repeats, motion tracks and particle paths (`motion3d.ts`, `scene3d.ts`). No executable model output, network assets, or new capabilities. PAGE/ZOOM/BACK must precede the SAY they affect.
 
 ## Decisions already made (don't undo without a reason)
 

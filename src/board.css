@@ -59,3 +59,13 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .sim-param { display:grid; grid-template-columns:1fr auto; color:#c9d5e1; font-size:clamp(10px,1.6cqw,13px); }
 .sim-param input{ grid-column:1/-1; width:100%; margin:2px 0; }
 @container (max-width:500px){ .sim-side{padding:6px;gap:4px}.sim-strokes{gap:3px}.sim-strokes button{padding:4px 1px}.sim-detail{line-height:1.2}.sim-orbit{font-size:8px}.sim-footer{padding:4px 6px} }
+
+/* Local motion controls for general AI-authored scenes. */
+.scene3d { display:flex;flex-direction:column; }
+.scene3d-view { position:relative;flex:1;min-height:0;min-width:0; }
+.animated-scene { border:1px solid #40505e;background:radial-gradient(ellipse at 45% 40%,#202b39,#0c1119); }
+.scene-motion-controls { display:flex;align-items:center;gap:8px;padding:6px 9px;background:#111923;border-top:1px solid #40505e;font:12px system-ui,sans-serif;color:#cdd8e5;cursor:default;flex-wrap:wrap; }
+.scene-motion-controls button,.scene-motion-controls select { color:#e8edf4;background:#24303d;border:1px solid #526071;border-radius:5px;padding:4px 8px;font:inherit;cursor:pointer; }
+.scene-motion-controls button:first-child { background:#ff9a2e;color:#201204;border-color:#ff9a2e;font-weight:650; }
+.scene-motion-controls button:focus-visible,.scene-motion-controls select:focus-visible{outline:2px solid #ff9a2e;outline-offset:2px;}
+.scene-time { margin-left:auto;font-variant-numeric:tabular-nums; }

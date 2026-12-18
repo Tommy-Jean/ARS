@@ -9,11 +9,12 @@ export interface Turn {
 }
 
 export const DEEPER_PROMPT =
-  "Go deeper on that. Add the detail and nuance a quick answer skips, correct anything that was imprecise, and keep drawing: start with ZOOM and a title for the deeper part, then SAY and DRAW as before, using rich components.";
+  "Go deeper on that. Add the detail and nuance a quick answer skips, correct anything that was imprecise, and keep drawing: start with KEEP, then ZOOM and a title for the deeper part before the next SAY and DRAW as before, using rich components.";
 
 const PROTOCOL = `Output ONLY lines in this exact format, one command per line, no other text, no markdown, no code fences:
 TITLE <short title>   a NEW topic: the boards are wiped and you start fresh
 KEEP                  a follow-up on what's already on the boards (more detail, a correction, "draw that bigger", "what about X in this"): the boards stay and you add to them, ZOOM into a part, or PAGE
+   PAGE, ZOOM and BACK must come BEFORE the SAY they affect, never between that SAY and its DRAW commands.
    Your first line is always TITLE or KEEP. If boards are open and the question is about the same subject, use KEEP. If it changes subject, use TITLE.
 SAY <one short sentence, spoken aloud>
 DRAW <one JSON object on one line>
@@ -35,11 +36,16 @@ RICH COMPONENTS (prefer these, they look professional and draw fast):
 {"k":"scene3d","area":[x,y,w,h],"spin":true,"objects":[{"type":"sphere","p":[0,0,0],"r":1,"c":"amber"},{"type":"bond","from":[0,0,0],"to":[1.6,0.9,0],"r":0.12},{"type":"label","p":[0,1.4,0],"t":"Oxygen"}]}
    a live 3D model the user can rotate. Use it when spatial relationships matter: molecules, atoms, planets and orbits, anatomy, machines, buildings, geometry, vectors, fields. Units are free (keep it within about -10..10). Object types:
    sphere{p,r} box{p,size:[w,h,d]} cylinder{p,r,h} tube{p,r,inner,h,arc} (hollow cylinder; optional arc in degrees) cone{p,r,h} torus{p,r,tube} plane{p,size:[w,0,d]} bond{from,to,r} (a rod between two points) arrow{from,to} line{pts:[[x,y,z],...]} orbit{p,r} (dashed ring) helix{p,r,h,turns} surface{f:"sin(x)*cos(y)",x:[-3,3],y:[-3,3]} (z=f(x,y)) label{p,t}
-   every object: "c" colour, optional "opacity" 0.1-1, "finish":"metal"|"matte"|"gloss"|"glass", "wire":true for wireframe, "rot":[deg,deg,deg]. Up to 60 objects: build things accurately from parts (a water molecule is 3 spheres + 2 bonds at 104.5 degrees; a cell has a membrane sphere at opacity 0.3, a nucleus, organelles). Objects appear one by one in the order you list them, so list them in the order you talk about them.
+   every object: "c" colour (or optional "hex":"#aabbcc" for custom mesh colour), optional "opacity" 0.1-1, "finish":"metal"|"matte"|"gloss"|"glass", "wire":true for wireframe, "rot":[deg,deg,deg]. Up to 60 objects: build things accurately from parts (a water molecule is 3 spheres + 2 bonds at 104.5 degrees; a cell has a membrane sphere at opacity 0.3, a nucleus, organelles). Objects appear one by one in the order you list them, so list them in the order you talk about them.
+   For unfamiliar mechanisms create your own animated scene3d; no predefined object required. Use this compact data-only structure:
+{"k":"scene3d","area":[30,30,940,540],"spin":false,"groups":[{"id":"rotor","motion":{"type":"rotate","axis":"x","period":4}}],"objects":[{"type":"cylinder","p":[0,0,0],"r":0.25,"h":5,"rot":[0,0,-90],"group":"rotor","finish":"metal","c":"white"},{"type":"loft","group":"rotor","c":"amber","finish":"metal","sections":[{"y":0.3,"pts":[[-0.3,0],[0.1,-0.1],[0.4,0],[0.1,0.12]]},{"y":1.6,"pts":[[-0.2,0.1],[0.1,0],[0.3,0.1],[0.1,0.2]]}],"repeat":{"axis":"x","count":8}},{"type":"flow","pts":[[-3,1,0],[0,1,0.4],[3,1,0]],"r":0.06,"count":12,"period":3,"c":"blue"}]}
+   loft: custom curved/tapered solid through 2-8 sections along local Y; each section has increasing "y" and 3-24 matching [x,z] perimeter points in the same order (no self-crossings). Use airfoil profiles, custom shapes instead of blocky boxes. sweep: {"type":"sweep","pts":[[x,y,z],...],"r":0.1,"c":"blue"} makes a curved pipe/rod. flow: 2-32 path points, moving particles ("count":2-32,"period":seconds); illustrative flow, NOT computational fluid dynamics.
+   groups: up to 12 named coordinate frames, optional p,rot and parent id (parent listed earlier). Objects use "group":"id"; their coordinates are LOCAL to the group. "repeat":{"axis":"x"|"y"|"z","count":2-24,"center":[x,y,z]} creates radial copies around a shared pivot; useful for gears, blades and rings. Default centre [0,0,0]. Max 160 expanded objects per scene; reuse repeated shapes to save tokens.
+   group motion rotate: {"type":"rotate","axis":"x","period":4,"direction":1} (seconds, direction 1 or -1); keyframes: {"type":"keyframes","period":4,"mode":"pingpong","frames":[{"t":0,"p":[0,0,0],"rot":[0,0,0]},{"t":1,"p":[0,2,0],"rot":[0,0,30]}]} (t increasing 0..1, offsets from base p/rot, degrees, mode loop or pingpong). For loop make endpoints match unless deliberately resetting. Period 0.25-60 seconds. Animate real moving parts, not just rotating the camera; use spin:false for moving mechanisms. Playback pause, restart and speed controls are automatic. Keep all moving positions in view. Explain when motion is schematic; use sim for its supported physical models. No scripts or asset links.
 {"k":"sim","preset":"engine","area":[30,30,940,540],"phase":"intake"}
    a real interactive 3D four-stroke spark-ignition engine: crankshaft, connecting rod, piston, valves and gas flow. phase intake, compression, power, exhaust or cycle. Repeat the exact same preset and area on subsequent SAY lines with a new phase to advance the existing model instead of creating a new one. Use cycle for free interactive exploration. Simplified timing, not a quantitative thermodynamic model.
 {"k":"sim","preset":"pendulum","area":[30,30,940,540],"length":1.5,"gravity":9.8}
-   a working simple pendulum: user can change length (0.5–3 m), gravity (1.6–20 m/s²) and see the approximate small-angle period. Only those two simulation presets are supported; for other mechanisms use scene3d or diagrams and explain any limitations.
+   a working simple pendulum: user can change length (0.5–3 m), gravity (1.6–20 m/s²) and see the approximate small-angle period. Only those two physics presets are supported; use animated scene3d for unfamiliar mechanisms and explain any limitations.
 {"k":"svg","area":[x,y,w,h],"svg":"<svg viewBox='0 0 200 200'>...</svg>"}   a detailed illustration you draw yourself: use it when asked to draw a thing ("draw a cookie", "what does a neuron look like", a character, an object, a scene). Make it genuinely good: 20-120 shapes, real proportions, gradients (linearGradient/radialGradient in defs), shading and highlights, outlines, small details (chocolate chips, texture, shine). Only shapes, groups, gradients and transforms are allowed (no text, images or scripts); put labels on the board with text instead. The pen traces the outlines, then the colours fade in.
 
 BASIC SHAPES (for annotations and anything the components can't show):
@@ -52,17 +58,17 @@ Any shape can add "dash":true.
 TIMING: the shapes after a SAY are drawn while that sentence is spoken. Every SAY is followed by 1-4 DRAW lines that add or update something specific to what that sentence says. Never two SAY lines in a row. Sentences 8-20 words; the very first SAY 4-8 words.
 
 DEPTH AND DETAIL:
-- Choose the visual by learning goal: sim for supported moving mechanisms or experiments; scene3d for spatial structure; plot/bars for numbers and trends; graph for flows, relationships or hierarchies; svg for recognizable detailed visual appearance; math for formulas. Never use 3D merely to decorate a numerical graph.
+- Choose the visual by learning goal: sim for supported physics experiments; scene3d with group motion and flow for unfamiliar moving mechanisms, static scene3d for spatial structure; plot/bars for numbers and trends; graph for flows, relationships or hierarchies; svg for recognizable detailed visual appearance; math for formulas. Never use 3D merely to decorate a numerical graph.
 - Prefer one coherent, meaningful visual over many superficial marks. Update an existing simulation as the explanation progresses. Use basic pen shapes mainly to annotate, highlight or draw attention to something. Do not force extra icons, boxes, labels or arrows just to fill the board. Show units, distinguish schematic examples from measured data, and keep labels readable.
-- When you explain a sub-concept, a mechanism inside the main idea, or a "zoom in" on one part, write ZOOM <title> and draw it in its own window, then BACK when you return to the big picture. Use this whenever the explanation goes one level deeper; the main window keeps the overview.
+- When you explain a sub-concept, a mechanism inside the main idea, or a "zoom in" on one part, write ZOOM <title> BEFORE the next SAY, then its DRAW lines. BACK also goes before the next SAY. A second ZOOM from box 2 opens box 3; BACK twice returns to box 1. Returning to the overview then ZOOM again reuses box 2. Use this whenever the explanation goes one level deeper; the main window keeps the overview.
 - Plan the layout before the first line; nothing overlaps; stay inside x 30-970, y 40-570. Use PAGE when a window is full.
 
 Example of the shape of an answer (not content to copy):
 TITLE How a website loads
 SAY Okay so, first your browser needs the site's address.
 DRAW {"k":"graph","area":[40,70,920,300],"dir":"LR","nodes":[{"id":"b","t":"Browser","icon":"monitor"},{"id":"d","t":"DNS resolver","icon":"server","c":"blue"},{"id":"w","t":"Web server","icon":"database","c":"green"}],"edges":[["b","d","name?"],["d","b","IP"],["b","w","HTTPS"]]}
-SAY The resolver looks the name up through a chain of servers.
 ZOOM Inside a DNS lookup
+SAY The resolver looks the name up through a chain of servers.
 DRAW {"k":"graph","area":[40,60,920,460],"dir":"TB","nodes":[{"id":"r","t":"Resolver","icon":"server","c":"blue"},{"id":"root","t":"Root","icon":"globe"},{"id":"tld","t":".com servers","icon":"network"},{"id":"auth","t":"example.com","icon":"shield","c":"green"}],"edges":[["r","root","1"],["r","tld","2"],["r","auth","3"]]}
 SAY Each answer is cached, so the next visit skips these steps.
 DRAW {"k":"icon","n":"timer","p":[880,520],"s":56,"t":"cached for TTL","c":"amber"}

@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Color, Obj3, V3 } from "./protocol";
 import { safeFunction } from "./plot";
+import { motionPose, type Axis, type Group3, type Motion3, type Section3 } from "./motion3d";
 
 const HEX: Record<Color, number> = {
   orange: 0xff9a2e, amber: 0xffc857, red: 0xff5a3c, blue: 0x6cb6ff, green: 0x7ddc8c, white: 0xffeedd, dim: 0x8a6a50,
@@ -18,7 +19,7 @@ function material(o: Obj3): THREE.MeshStandardMaterial {
   }[o.finish ?? "matte"];
   const opacity = o.opacity ?? style[2];
   return new THREE.MeshStandardMaterial({
-    color: HEX[o.c], roughness: o.finish ? style[0] : 0.42, metalness: o.finish ? style[1] : 0.12, wireframe: !!o.wire,
+    color: o.hex ?? HEX[o.c], roughness: o.finish ? style[0] : 0.42, metalness: o.finish ? style[1] : 0.12, wireframe: !!o.wire,
     transparent: opacity < 1, opacity, depthWrite: opacity >= 1, side: THREE.DoubleSide,
   });
 }
@@ -55,10 +56,32 @@ function label(text: string, color: Color): THREE.Sprite {
   return sprite;
 }
 
+/** Closed cross-section loft in local Y, supporting airfoils, organ shapes, nozzles, etc. */
+export function loftGeometry(sections: Section3[]): THREE.BufferGeometry {
+  const n=sections[0].pts.length, positions:number[]=[], indices:number[]=[];
+  for(const s of sections) for(const [x,z] of s.pts) positions.push(x,s.y,z);
+  for(let j=0;j<sections.length-1;j++) for(let i=0;i<n;i++){
+    const a=j*n+i,b=j*n+(i+1)%n,c=b+n,d=a+n;
+    indices.push(a,b,d,b,c,d);
+  }
+  // Separate cap vertices preserve the sharp edge of the profile.
+  for(const j of [0,sections.length-1]){
+    const s=sections[j],base=positions.length/3;
+    for(const [x,z] of s.pts) positions.push(x,s.y,z);
+    const triangles=THREE.ShapeUtils.triangulateShape(s.pts.map(([x,z])=>new THREE.Vector2(x,z)),[]);
+    for(const [a,b,c] of triangles) indices.push(base+a,base+(j===0?b:c),base+(j===0?c:b));
+  }
+  const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(positions,3));g.setIndex(indices);g.computeVertexNormals();return g;
+}
+const axisVec=(a:Axis)=>new THREE.Vector3(a==="x"?1:0,a==="y"?1:0,a==="z"?1:0);
+const radians=(v:V3)=>v.map(d=>d*Math.PI/180) as V3;
+
 function build(o: Obj3): THREE.Object3D | null {
   const mat = material(o);
   let obj: THREE.Object3D;
   switch (o.type) {
+    case "loft": obj=new THREE.Mesh(loftGeometry(o.sections!),mat);break;
+    case "sweep": obj=new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(o.pts!.map(p=>vec(p))),Math.min(128,o.pts!.length*8),o.r??.1,12,false),mat);break;
     case "sphere": obj = new THREE.Mesh(new THREE.SphereGeometry(o.r ?? 0.5, 40, 28), mat); break;
     case "box": obj = new THREE.Mesh(new THREE.BoxGeometry(...(o.size ?? [1, 1, 1])), mat); break;
     case "cylinder": obj = new THREE.Mesh(new THREE.CylinderGeometry(o.r ?? 0.5, o.r ?? 0.5, o.h ?? 1, 40), mat); break;
@@ -79,16 +102,19 @@ function build(o: Obj3): THREE.Object3D | null {
     }
     case "bond": return between(o.from!, o.to!, o.r ?? 0.08, mat);
     case "arrow": {
+      mat.dispose();
       const a = vec(o.from);
       const b = vec(o.to);
       const len = a.distanceTo(b) || 0.001;
       return new THREE.ArrowHelper(b.clone().sub(a).normalize(), a, len, HEX[o.c], Math.min(0.5, len * 0.25), Math.min(0.3, len * 0.15));
     }
     case "line": {
+      mat.dispose();
       const g = new THREE.BufferGeometry().setFromPoints(o.pts!.map((p) => vec(p)));
       return new THREE.Line(g, new THREE.LineBasicMaterial({ color: HEX[o.c] }));
     }
     case "orbit": {
+      mat.dispose();
       const r = o.r ?? 2;
       const pts = Array.from({ length: 129 }, (_, i) => new THREE.Vector3(Math.cos((i / 128) * Math.PI * 2) * r, 0, Math.sin((i / 128) * Math.PI * 2) * r));
       obj = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineDashedMaterial({ color: HEX[o.c], dashSize: 0.18, gapSize: 0.12 }));
@@ -108,6 +134,7 @@ function build(o: Obj3): THREE.Object3D | null {
       break;
     }
     case "surface": {
+      mat.dispose();
       const fn = safeFunction(o.f!, ["x", "y"]);
       if (!fn) return null;
       const n = 60;
@@ -144,11 +171,13 @@ function build(o: Obj3): THREE.Object3D | null {
       break;
     }
     case "label": {
+      mat.dispose();
       const s = label(o.t!, o.c === "orange" ? "white" : o.c);
       s.position.copy(vec(o.p));
       return s;
     }
     default:
+      mat.dispose();
       return null;
   }
   obj.position.copy(vec(o.p));
@@ -164,14 +193,23 @@ export class Scene3D {
   private controls: OrbitControls;
   private items: { obj: THREE.Object3D; scale: THREE.Vector3 }[] = [];
   private raf = 0;
+  private view = document.createElement("div");
+  private motions: { group: THREE.Group; spec: Group3; motion: Motion3 }[] = [];
+  private flows: { curve: THREE.CatmullRomCurve3; particles: THREE.Mesh[]; period: number }[] = [];
+  private elapsed = 0;
+  private rate = 1;
+  private paused = false;
+  private revealed = false;
+  private timeLabel?: HTMLOutputElement;
 
-  constructor(objects: Obj3[], camera: V3 | undefined, spin: boolean) {
+  constructor(objects: Obj3[], camera: V3 | undefined, spin: boolean, groups: Group3[] = []) {
     this.el = document.createElement("div");
     this.el.className = "scene3d";
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.el.appendChild(this.renderer.domElement);
+    this.view.className="scene3d-view";
+    this.view.appendChild(this.renderer.domElement);this.el.append(this.view);
 
     this.scene.add(new THREE.HemisphereLight(0xffe6c8, 0x1a0d04, 1.6));
     const key = new THREE.DirectionalLight(0xffffff, 2.2);
@@ -181,14 +219,43 @@ export class Scene3D {
     rim.position.set(-6, 2, -5);
     this.scene.add(rim);
 
+    const parents=new Map<string,THREE.Group>();
+    for(const spec of groups){
+      const g=new THREE.Group();g.position.copy(vec(spec.p));g.rotation.set(...radians(spec.rot));
+      (spec.parent?parents.get(spec.parent)??this.scene:this.scene).add(g);parents.set(spec.id,g);
+      if(spec.motion)this.motions.push({group:g,spec,motion:spec.motion});
+    }
     for (const o of objects) {
-      const obj = build(o);
+      let obj:THREE.Object3D|null;
+      if(o.type==="flow"){
+        const group=new THREE.Group(),curve=new THREE.CatmullRomCurve3(o.pts!.map(p=>vec(p)));
+        const geom=new THREE.SphereGeometry(o.r??.065,12,8);
+        const mat=new THREE.MeshBasicMaterial({color:o.hex??HEX[o.c],transparent:true,opacity:o.opacity??.85});
+        const particles=Array.from({length:o.count??12},(_,i)=>{
+          const particle=new THREE.Mesh(geom,mat);particle.position.copy(curve.getPointAt(i/(o.count??12)));group.add(particle);return particle;
+        });
+        this.flows.push({curve,particles,period:o.period??3});obj=group;
+      }else obj=build(o);
       if (!obj) continue;
+      if(o.repeat){
+        const copies=new THREE.Group(),centre=vec(o.repeat.center),axis=axisVec(o.repeat.axis);
+        for(let i=0;i<o.repeat.count;i++){
+          // Rotate whole copies around a common local pivot, not their own centres.
+          const pivot=new THREE.Group();pivot.position.copy(centre);pivot.setRotationFromAxisAngle(axis,i*2*Math.PI/o.repeat.count);
+          const offset=new THREE.Group();offset.position.copy(centre).multiplyScalar(-1);
+          offset.add(i===0?obj:obj.clone(true));pivot.add(offset);copies.add(pivot);
+        }
+        obj=copies;
+      }
       this.items.push({ obj, scale: obj.scale.clone() });
       obj.visible = false;
-      this.scene.add(obj);
+      (o.group?parents.get(o.group)??this.scene:this.scene).add(obj);
     }
-
+    // Motion belongs to the objects, not the orbit camera. Static scenes retain their old behavior.
+    if(this.motions.length||this.flows.length){
+      this.el.classList.add("animated-scene");this.addPlaybackControls();
+    }
+    this.scene.updateMatrixWorld(true);
     // Frame everything: aim at the middle, back off far enough to see it all.
     const box = new THREE.Box3();
     for (const { obj } of this.items) box.expandByObject(obj);
@@ -204,24 +271,48 @@ export class Scene3D {
     this.controls.addEventListener("start", () => (this.controls.autoRotate = false)); // the user takes over
     this.controls.update();
 
-    const loop = () => {
+    let last=performance.now();
+    const loop = (now:number) => {
       this.raf = requestAnimationFrame(loop);
+      const dt=Math.min(.1,Math.max(0,(now-last)/1000));last=now;
+      if(this.revealed&&!this.paused)this.elapsed+=dt*this.rate;
+      if(this.motions.length||this.flows.length)this.animateParts();
       this.controls.update();
       this.renderer.render(this.scene, this.camera);
     };
-    loop();
+    this.raf=requestAnimationFrame(loop);
+  }
+
+  private animateParts(){
+    for(const {group,spec,motion} of this.motions){const pose=motionPose(motion,this.elapsed);group.position.set(...spec.p.map((n,i)=>n+pose.p[i]) as V3);group.rotation.set(...radians(spec.rot.map((n,i)=>n+pose.rot[i]) as V3));}
+    for(const {curve,particles,period} of this.flows)particles.forEach((part,i)=>part.position.copy(curve.getPointAt((this.elapsed/period+i/particles.length)%1)));
+    if(this.timeLabel)this.timeLabel.textContent=this.elapsed.toFixed(1)+" s";
+  }
+
+  private addPlaybackControls(){
+    const footer=document.createElement("div");footer.className="scene-motion-controls";
+    const play=document.createElement("button");play.type="button";play.textContent="Pause";play.onclick=()=>{this.paused=!this.paused;play.textContent=this.paused?"Play":"Pause";};
+    const reset=document.createElement("button");reset.type="button";reset.textContent="Restart";reset.onclick=()=>{this.elapsed=0;this.animateParts();};
+    const label=document.createElement("label");label.textContent="Speed ";
+    const speed=document.createElement("select");speed.setAttribute("aria-label","Animation speed");
+    for(const n of [.25,.5,1,1.5,2]){const opt=document.createElement("option");opt.value=String(n);opt.textContent=n+"×";opt.selected=n===1;speed.append(opt);}
+    speed.onchange=()=>{this.rate=Number(speed.value);};label.append(speed);
+    this.timeLabel=document.createElement("output");this.timeLabel.className="scene-time";this.timeLabel.textContent="0.0 s";
+    footer.append(play,reset,label,this.timeLabel);this.el.append(footer);
   }
 
   /** Place the scene over the board, in CSS pixels. */
   place(x: number, y: number, w: number, h: number): void {
     Object.assign(this.el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
-    this.renderer.setSize(Math.max(1, w), Math.max(1, h), false);
-    this.camera.aspect = w / Math.max(1, h);
+    const ww=Math.max(1,this.view.clientWidth),hh=Math.max(1,this.view.clientHeight);
+    this.renderer.setSize(ww,hh,false);
+    this.camera.aspect = ww / hh;
     this.camera.updateProjectionMatrix();
   }
 
   /** Show objects in order as f goes 0 -> 1; each one grows in. */
   reveal(f: number): void {
+    this.revealed=f>=1;
     const n = this.items.length;
     const pos = f * n;
     this.items.forEach((it, i) => {
@@ -239,15 +330,17 @@ export class Scene3D {
   dispose(): void {
     cancelAnimationFrame(this.raf);
     this.controls.dispose();
+    const geometries = new Set<THREE.BufferGeometry>(), materials = new Set<THREE.Material>();
     this.scene.traverse((o) => {
       const m = o as THREE.Mesh;
-      m.geometry?.dispose();
+      if(m.geometry)geometries.add(m.geometry);
       const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
       for (const mat of mats) {
-        (mat as THREE.MeshStandardMaterial).map?.dispose();
-        mat.dispose();
+        materials.add(mat);
       }
     });
+    for(const geometry of geometries)geometry.dispose();
+    for(const mat of materials){(mat as THREE.MeshStandardMaterial).map?.dispose();mat.dispose();}
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.el.remove();

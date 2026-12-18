@@ -53,6 +53,29 @@ try {
   await pendulum.locator(".sim-param input").first().evaluate(input => { input.value = "2.5"; input.dispatchEvent(new Event("input", { bubbles: true })); });
   assert.match(await pendulum.locator(".sim-valves").textContent(), /3.17 s/);
   if (process.env.PLAYGROUND_SCREENSHOTS) await page.screenshot({path: process.env.PLAYGROUND_SCREENSHOTS + "/pendulum.png"});
+  // General-purpose animated scene: no turbine behavior is hard-coded in the renderer.
+  await page.locator("#sample").selectOption("8");
+  await complete();
+  const machine = iframe(1).locator(".animated-scene");
+  assert.equal(await machine.count(), 1);
+  const clock = machine.locator(".scene-time");
+  await machine.getByRole("button", { name: "Pause", exact: true }).click();
+  await machine.getByRole("button", { name: "Restart", exact: true }).click();
+  assert.equal(await clock.textContent(), "0.0 s");
+  const original = await machine.locator("canvas").screenshot();
+  await machine.getByRole("combobox", { name: "Animation speed" }).selectOption("2");
+  await machine.getByRole("button", { name: "Play", exact: true }).click();
+  await clock.evaluate(el => new Promise((resolve,reject) => {
+    const deadline=performance.now()+10000;
+    const observe = () => parseFloat(el.textContent) >= .5 ? resolve() : performance.now()>deadline ? reject(new Error("Motion clock did not advance")) : requestAnimationFrame(observe);
+    observe();
+  }));
+  await machine.getByRole("button", { name: "Pause", exact: true }).click();
+  const pausedClock = await clock.textContent();
+  const moved = await machine.locator("canvas").screenshot();
+  assert.notDeepEqual(original, moved, "local motion must actually change rendered pixels");
+  assert.equal(await clock.textContent(), pausedClock, "pausing freezes motion");
+  if (process.env.PLAYGROUND_SCREENSHOTS) await page.screenshot({path: process.env.PLAYGROUND_SCREENSHOTS + "/animated-turbine.png"});
   await page.locator("#sample").selectOption("0");
   await complete();
   assert.equal(await page.locator("#tabs button").count(), 2, "ZOOM must preserve the overview");
@@ -87,7 +110,7 @@ try {
   assert.equal(await page.locator("#position").textContent(), "2 / 2");
   assert.deepEqual(external, [], "standalone playground must never request network resources");
   assert.deepEqual(errors, [], "browser must have no uncaught errors");
-  console.log("Playground passed: eight real-renderer samples, interactive simulations, zoom/back, edit validation, step/replay, zero external requests.");
+  console.log("Playground passed: nine real-renderer samples, interactive simulations and general animated scenes, zoom/back, edit validation, step/replay, zero external requests.");
 } finally {
   if (errors.length) console.error("Browser errors:", errors);
   await browser.close();

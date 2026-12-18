@@ -24,6 +24,7 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
 - **Rich visuals**: auto-laid-out diagrams (dagre), 2,500 line icons (Lucide), typeset formulas incl. chemistry
   (MathJax via tex2svg-webworker), function plots (math.js sandbox), bar charts, live 3D models (three.js)
   and detailed illustrations the model draws as SVG (sanitised). Drawn with the pen.
+- **AI-authored animated scenes**: generic 3D lofted meshes, swept curves, custom colors, radial repetition, nested moving groups, keyframes, illustrative path particles, and local play/pause/speed controls. Claude describes these as validated JSON; no executable model output or external assets. Motion is schematic unless a physics preset is used.
 - **Follow-ups keep the drawings**: KEEP adds to the boards on screen, TITLE (new subject) wipes them.
 - **Personality**: editable in Settings.
 - **Sub-concepts get their own window**: ZOOM opens explanation box 2 or 3, BACK returns to the overview.
@@ -58,7 +59,7 @@ CI builds the Windows installer on every push: **Actions → Build (Windows) →
 
 ## Visual testing playground (no API key, no installer)
 
-The playground opens with a four-stroke engine cutaway. Drag to orbit, zoom, pause, select a stroke, or scrub the crank angle. A pendulum experiment lets you change length and gravity. These same offline simulations are available to the live tutor via the validated `sim` command. Both are idealized teaching models, not engineering-grade simulations. The prompt now chooses visual media by learning goal rather than filling the board with pen marks.
+The playground opens with a four-stroke engine cutaway. The Animated axial turbine example exercises the same general-purpose scene commands Claude can emit for an unfamiliar mechanism; it is not a third preset. Drag to orbit, zoom, pause, select a stroke, or scrub the crank angle. A pendulum experiment lets you change length and gravity. These same offline simulations are available to the live tutor via the validated `sim` command. Both are idealized teaching models, not engineering-grade simulations. The prompt now chooses visual media by learning goal rather than filling the board with pen marks.
 
 Use **Actions → Build (Windows) → ARS-visual-playground** to download the ZIP artifact, extract
 `ARS-Visual-Lab.html`, and open it in a modern browser (Chrome or Edge recommended).

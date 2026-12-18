@@ -3,6 +3,8 @@
 // Everything is treated as untrusted: drawings are clamped and whitelisted, and
 // rendered on a canvas (no HTML or SVG from the model ever reaches the page).
 
+import { bounded3, groupId, parseGroups, parseRepeat, parseSections, type Group3, type Repeat3, type Section3 } from "./motion3d";
+
 export const BOARD_W = 1000;
 export const BOARD_H = 600;
 export const COLORS = ["orange", "amber", "red", "blue", "green", "white", "dim"] as const;
@@ -21,9 +23,9 @@ export type SimulationCmd =
   | { k: "sim"; preset: "engine"; area: Area; phase: EnginePhase | "cycle" }
   | { k: "sim"; preset: "pendulum"; area: Area; length: number; gravity: number };
 export type Obj3 = {
-  type: "sphere" | "box" | "cylinder" | "cone" | "torus" | "bond" | "arrow" | "line" | "orbit" | "helix" | "surface" | "label" | "plane" | "tube";
+  type: "sphere" | "box" | "cylinder" | "cone" | "torus" | "bond" | "arrow" | "line" | "orbit" | "helix" | "surface" | "label" | "plane" | "tube" | "loft" | "sweep" | "flow";
   c: Color;
-  finish?: Finish; inner?: number; arc?: number;
+  finish?: Finish; inner?: number; arc?: number; hex?: string; group?: string; repeat?: Repeat3; sections?: Section3[]; count?: number; period?: number;
   p?: V3; r?: number; h?: number; size?: V3; tube?: number; from?: V3; to?: V3; pts?: V3[]; turns?: number;
   f?: string; x?: [number, number]; y?: [number, number]; t?: string; opacity?: number; wire?: boolean; rot?: V3;
 };
@@ -31,7 +33,7 @@ export type Cmd =
   | SimulationCmd
   | { k: "title"; t: string }
   | { k: "keep" }
-  | { k: "scene3d"; area: Area; objects: Obj3[]; camera?: V3; spin: boolean }
+  | { k: "scene3d"; area: Area; objects: Obj3[]; groups?: Group3[]; camera?: V3; spin: boolean }
   | { k: "svg"; area: Area; svg: string }
   | { k: "say"; t: string }
   | { k: "page"; t: string }
@@ -247,23 +249,29 @@ function parseGraph(o: Record<string, unknown>): Cmd | null {
   return { k: "graph", area, dir: o.dir === "TB" ? "TB" : "LR", nodes, edges };
 }
 
-const TYPES3 = new Set(["sphere", "box", "cylinder", "cone", "torus", "bond", "arrow", "line", "orbit", "helix", "surface", "label", "plane", "tube"]);
-const c3 = (v: unknown) => num(v, -50, 50, 0);
+const TYPES3 = new Set(["sphere", "box", "cylinder", "cone", "torus", "bond", "arrow", "line", "orbit", "helix", "surface", "label", "plane", "tube", "loft", "sweep", "flow"]);
+const c3 = (v: unknown) => bounded3(v, -50, 50, 0);
 const v3 = (v: unknown): V3 | undefined => (Array.isArray(v) && v.length >= 3 ? [c3(v[0]), c3(v[1]), c3(v[2])] : undefined);
 
 function parseScene3d(o: Record<string, unknown>): Cmd | null {
   const area = parseArea(o.area);
   const objects: Obj3[] = [];
-  for (const raw of Array.isArray(o.objects) ? (o.objects as unknown[]) : []) {
+  const groups = parseGroups(o.groups), ids = new Set(groups.map(g => g.id));
+  let expanded = 0;
+  for (const raw of Array.isArray(o.objects) ? (o.objects as unknown[]).slice(0, 120) : []) {
     if (!raw || typeof raw !== "object") continue;
     const r = raw as Record<string, unknown>;
     if (typeof r.type !== "string" || !TYPES3.has(r.type)) continue;
     const ob: Obj3 = { type: r.type as Obj3["type"], c: color(r.c, "orange") };
+    if (typeof r.hex === "string" && /^#[0-9a-f]{6}$/i.test(r.hex)) ob.hex = r.hex;
+    const group = groupId(r.group);
+    if (r.group !== undefined && (!group || !ids.has(group))) continue;
+    if (group) ob.group = group;
     const p = v3(r.p);
     if (p) ob.p = p;
-    if (typeof r.r === "number") ob.r = num(r.r, 0.01, 30);
-    if (typeof r.h === "number") ob.h = num(r.h, 0.01, 60);
-    if (typeof r.tube === "number") ob.tube = num(r.tube, 0.01, 10);
+    if (typeof r.r === "number") ob.r = bounded3(r.r, 0.01, 30);
+    if (typeof r.h === "number") ob.h = bounded3(r.h, 0.01, 60);
+    if (typeof r.tube === "number") ob.tube = bounded3(r.tube, 0.01, 10);
     if (typeof r.turns === "number") ob.turns = num(r.turns, 0.25, 20);
     if (typeof r.opacity === "number") ob.opacity = num(r.opacity, 0.1, 1);
     if (r.wire === true) ob.wire = true;
@@ -281,7 +289,7 @@ function parseScene3d(o: Record<string, unknown>): Cmd | null {
     if (to) ob.to = to;
     const rot = Array.isArray(r.rot) && r.rot.length >= 3 ? (r.rot.slice(0, 3).map((x) => num(x, -360, 360)) as V3) : undefined;
     if (rot) ob.rot = rot;
-    if (Array.isArray(r.pts)) ob.pts = (r.pts as unknown[]).map(v3).filter((x): x is V3 => !!x).slice(0, 200);
+    if (Array.isArray(r.pts)) ob.pts = (r.pts as unknown[]).slice(0, 200).map(v3).filter((x): x is V3 => !!x);
     if (typeof r.t === "string") ob.t = clean(r.t, 40);
     if (r.type === "surface") {
       ob.f = typeof r.f === "string" ? r.f.slice(0, 100) : "";
@@ -294,10 +302,26 @@ function parseScene3d(o: Record<string, unknown>): Cmd | null {
     if ((r.type === "bond" || r.type === "arrow") && (!ob.from || !ob.to)) continue;
     if (r.type === "line" && (!ob.pts || ob.pts.length < 2)) continue;
     if (r.type === "label" && !ob.t) continue;
+    if (r.type === "loft") {
+      const sections = parseSections(r.sections); if (!sections) continue;
+      ob.sections = sections;
+    }
+    if (r.type === "sweep" || r.type === "flow") {
+      if (!ob.pts || ob.pts.length < 2 || ob.pts.length > 32 || ob.pts.every(p=>p.every((n,i)=>n===ob.pts![0][i]))) continue;
+      if (r.type === "flow") {
+        ob.r = bounded3(r.r,.02,.3,.065); ob.count = Math.round(bounded3(r.count,2,32,12));
+        ob.period = bounded3(r.period,.25,60,3);
+      } else ob.r = bounded3(r.r,.01,5,.1);
+    }
+    const repeat = r.type==="flow" || r.type==="label" || r.type==="surface" ? undefined : parseRepeat(r.repeat);
+    if (repeat) ob.repeat = repeat;
+    const cost = ob.count ?? ob.repeat?.count ?? 1;
+    if (expanded+cost>160) continue;
+    expanded+=cost;
     objects.push(ob);
     if (objects.length === 60) break;
   }
   if (!area || !objects.length) return null;
   const camera = v3(o.camera);
-  return { k: "scene3d", area, objects, ...(camera ? { camera } : {}), spin: o.spin !== false };
+  return { k: "scene3d", area, objects, ...(camera ? { camera } : {}), ...(groups.length ? { groups } : {}), spin: o.spin !== false };
 }
