@@ -304,7 +304,12 @@ export class Speaker implements Voice {
       this.generationStalled = this.generationBusy;
       reject(new Error("Natural voice timed out"));
     }, SENTENCE_TIMEOUT_MS); });
-    return Promise.race([this.generate(text), deadline]).finally(() => {
+    // Wait for anything already being generated (e.g. the first-word clips) instead of failing.
+    const run = (async () => {
+      for (let i = 0; this.generationBusy && i < 60; i++) await new Promise((r) => setTimeout(r, 100));
+      return this.generate(text);
+    })();
+    return Promise.race([run, deadline]).finally(() => {
       clearTimeout(timeout); this.pump();
     });
   }
