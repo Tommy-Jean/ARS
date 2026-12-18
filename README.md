@@ -4,6 +4,7 @@ A live teacher and visual explainer. Talk to it, let it look at your screen, and
 out loud while it draws the idea (diagrams, animations, and boxes pointing at things on your screen).
 
 **Status: v0.** Windows desktop app built with Tauri 2 + TypeScript. Claude is the brain.
+**Working on this code (human or AI agent)? Read [AGENTS.md](AGENTS.md) first**: rules, decisions and next steps.
 
 ## How it works
 
@@ -21,19 +22,23 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
 ```
 
 - **Rich visuals**: auto-laid-out diagrams (dagre), 2,500 line icons (Lucide), typeset formulas incl. chemistry
-  (MathJax via tex2svg-webworker), function plots (math.js sandbox), bar charts. All drawn with the pen.
+  (MathJax via tex2svg-webworker), function plots (math.js sandbox), bar charts, live 3D models (three.js)
+  and detailed illustrations the model draws as SVG (sanitised). Drawn with the pen.
+- **Follow-ups keep the drawings**: KEEP adds to the boards on screen, TITLE (new subject) wipes them.
+- **Personality**: editable in Settings.
 - **Sub-concepts get their own window**: ZOOM opens explanation box 2 or 3, BACK returns to the overview.
 - **Memory**: the conversation is kept across restarts (↺ starts a new topic); facts you ask ARS to remember are
   kept as notes (Settings shows and forgets them).
 - **Fast first answer**: Claude Haiku 5.5, thinking off, low effort. ✦ Go deeper: Sonnet 5.5 with thinking.
-- **Voice**: Kokoro-82M on your PC (George, Fable, Emma, Heart). Falls back to Windows voices if it can't load.
+- **Voice**: Kokoro-82M on your PC, run natively in Rust (George, Fable, Emma, Heart). Falls back to Windows voices.
 - **Ears**: Moonshine on your PC, with a voice-activity detector. "Hey ARS" is matched on short local
   transcripts; audio never leaves the PC. Say "Hey ARS, what is…" in one breath, or pause after "Hey ARS".
 - **Screen**: 1 frame/s while watching, in memory only; up to 3 recent frames go with a question.
   ARS blanks out its own windows in those frames, but stays visible to OBS, Discord, NVIDIA and screen shares.
-- Code: `src/main.ts` (orb window), `src/orb.ts` (pixel orb), `src/speaker.ts` + `src/tts.worker.ts` (voice),
+- Code: `src/main.ts` (orb window), `src/orb.ts` (pixel orb), `src/speaker.ts` + `src-tauri/src/tts.rs` (voice),
   `src/mic.ts`, `src/vad.ts`, `src/wake.ts`, `src/asr.worker.ts` (ears), `src/choreo.ts` (speech ↔ drawing sync),
-  `src/board.ts` (pen), `src/protocol.ts`, `src/prompt.ts`, `src/session.ts`. Rust: `ask.rs`, `sse.rs`, `watch.rs`, `secret.rs`.
+  `src/board.ts` (pen), `src/scene3d.ts` (3D), `src/svgclean.ts`, `src/boxes.ts`, `src/memory.ts`, `src/protocol.ts`,
+  `src/prompt.ts`, `src/session.ts`. Rust: `lib.rs`, `ask.rs`, `sse.rs`, `watch.rs`, `secret.rs`, `tts.rs`.
 
 ## Run it
 
@@ -61,8 +66,8 @@ CI builds the Windows installer on every push: **Actions → Build (Windows) →
   Turn it off with the eye button when you don't need it.
 - The installer is larger (~200 MB) because the voice and speech models ship inside it.
 - "Hey ARS" keeps the microphone open while enabled (Windows shows the mic icon). Turn it off in Settings.
-- Not yet tested on a real Windows machine. The Rust side is verified by CI only.
-- Planned: drawing directly on top of your screen, memory, saved lessons.
+- Quit: ✕ on the orb, or the tray icon → Quit ARS.
+- Planned: drawing directly on top of your screen, saved lessons, photo-style image generation.
 
 ## Security: no file or drive access
 

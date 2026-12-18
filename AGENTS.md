@@ -1,0 +1,119 @@
+# Handoff notes for AI coding agents (Codex, ChatGPT, Claude Code, …)
+
+Read this whole file before changing anything. README.md covers what ARS is and how to run it;
+this file covers the rules, the decisions already made, and what to do next.
+
+## The owner
+
+Tommy builds ARS and tests it on his own Windows PC by installing the build from GitHub Actions
+(he does not build locally). He wants plain-language explanations and working results, and
+judges ARS by using it: speed, how natural the voice is, and how good the drawings are.
+
+## What ARS is
+
+An always-on-top Windows tutor (Tauri 2 + TypeScript + Rust). An animated orange pixel orb sits on
+the screen. Click it, press Ctrl+Alt+A or say "Hey ARS", ask a question. ARS looks at the screen,
+answers out loud with a local voice and draws the explanation live on "explanation boxes"
+(separate always-on-top windows), each drawing timed to the sentence it belongs to.
+
+What Tommy has asked for so far (all built):
+- First words in under ~2 s (Claude Haiku 5.5, no thinking). "✦ Go deeper" re-asks Sonnet 5.5 with thinking.
+- Natural local voice (Kokoro: George default, Fable, Emma, Heart), "Hey ARS" wake word, local speech recognition.
+- Screen watching starts when you talk to it. ARS must stay capturable by OBS/Discord/NVIDIA
+  (do NOT set contentProtected); it blanks its own windows out of the frames it sends.
+- Orange / dark-orange theme, original pixel orb (not the JARVIS artwork).
+- Rich visuals: diagrams, icons, formulas, plots, bar charts, 3D models, drawn illustrations ("draw a cookie").
+- Sub-concepts open in box 2/3 (ZOOM / BACK). Follow-up questions keep the boards (KEEP); a new subject wipes them (TITLE).
+- Memory across restarts and notes ("remember that…").
+- Personality: chill friend, light humour, calls him Tommy now and then, says "Bingpot!" instead of
+  "bingo"/"exactly" (often, not every answer). Editable in Settings → Personality.
+- Quitting must always work: ✕ on the orb, tray icon → Quit ARS.
+
+## Hard rules (security; Tommy asked for these, keep them)
+
+1. **The Anthropic API key.** Tommy types it into ARS Settings only. It is stored in Windows
+   Credential Manager (service `ARS`, user `anthropic-api-key`, `src-tauri/src/secret.rs`) and read
+   only by Rust. It is never returned to the webview, logged, printed or committed. Never ask
+   Tommy for the key and never put it in a chat, file or CI secret.
+2. **No file / drive / shell access.** No Tauri fs, shell, dialog, opener, process or http plugins;
+   no filesystem code in Rust; only `std::process::exit` from std::process. Capabilities
+   (`src-tauri/capabilities/default.json`) allow only `core:default`,
+   `core:window:allow-start-dragging`, `core:window:allow-hide`. `npm run check:no-fs` enforces
+   all of this in CI. If a change needs more, ask Tommy first and update the guard deliberately.
+3. **Network.** The webview CSP allows no network hosts. Only Rust (`ask.rs`) goes online, to one
+   hard-coded URL (`https://api.anthropic.com/v1/messages`). Models ship inside the app.
+4. Screen frames stay in memory (ring buffer of 12, 1 fps); never written to disk.
+5. Don't open or edit the app-data folder on Tommy's PC (`%LOCALAPPDATA%\dev.ars.app`).
+6. Git: work on a branch, don't push to `main` or merge without asking Tommy.
+
+## Branches (important)
+
+As of 2026-12-17, **all current work is on branch `claude/credential-manager` (PR #2), not on `main`.**
+`main` is the old v0. Merge PR #2 (or branch from it) before starting, or you will rebuild
+features that already exist.
+
+## How it fits together
+
+```
+orb window (index.html, src/main.ts)           explanation boxes (board.html, src/board.ts)
+  mic.ts + vad.ts + wake.ts + asr.worker.ts      "board", "board-2", "board-3" windows
+    (Moonshine, in-browser, single-threaded)     pen renderer on a canvas; 3D (scene3d.ts, three.js)
+  prompt.ts builds the request                   overlaid as WebGL views; SVG illustrations
+  session.ts streams lines via Rust ask_stream   sanitised by svgclean.ts, pen-traced, then faded in
+  protocol.ts parses each line                   layout.ts / plot.ts: dagre graphs, Lucide icons,
+  choreo.ts: SAY → speaker.ts (voice),           MathJax formulas, math.js plots, bars
+             DRAW → board:play, timed to speech
+  boxes.ts: which box gets the drawing, what's on screen (KEEP/TITLE/ZOOM/BACK)
+  memory.ts: history (12 exchanges) + notes in localStorage
+Rust (src-tauri/src): lib.rs commands, windows, tray, hotkey, quit; ask.rs + sse.rs streaming to
+  Anthropic; secret.rs key; watch.rs screen capture (xcap); tts.rs Kokoro voice via ONNX Runtime (ort).
+```
+
+The model answers in a line protocol, one command per line (full spec and examples in `src/prompt.ts`):
+`TITLE`/`KEEP` (first line), `SAY <sentence>`, `DRAW <json>`, `PAGE`, `ZOOM`, `BACK`, `NOTE`.
+DRAW kinds: graph, icon, math, plot, bars, scene3d, svg, box, line, arrow, rect, circle, curve, path, text, clear.
+Every DRAW is validated and clamped in `protocol.ts` before it reaches the board.
+
+## Decisions already made (don't undo without a reason)
+
+- **Voice runs natively in Rust** (`tts.rs`, ONNX Runtime 1.31 via `ort` 2.0.0-rc.15, model embedded with
+  `include_bytes!` from `src-tauri/models/kokoro-q8.onnx`, fetched by `npm run models`). kokoro-js only does
+  text → phonemes/tokens in the webview. Reason: ONNX Runtime's wasm helper threads crash inside WebView2
+  ("Uncaught [object Event]"), which made the in-browser voice hang. Windows voices are the fallback.
+- **Speech recognition stays in a web worker, single-threaded** for the same reason.
+- Haiku request: `thinking: {type: "disabled"}`, `output_config.effort: "low"`, max_tokens 4000.
+  Sonnet (deep): no thinking field, effort "high", 16000. Prompt caching on the system prompt and history.
+  No `tool_choice` (it returned 400 on Sonnet 5.5).
+- Hotkey Ctrl+Alt+A (Ctrl+Alt+Space clashed with Claude desktop and crashed ARS); registration failure is non-fatal.
+- Roamies (KenKaiii/Roamies) was a visual reference only; it's AGPL, so no code was copied. Keep it that way.
+- Drawings are fitted into the speech: a batch finishes in the first ~60% of its sentence (`draw.ts` planBatch).
+
+## Switching the AI model (e.g. to OpenAI)
+
+The "brain" is only in three places:
+- `src-tauri/src/ask.rs`: the URL, headers (`x-api-key`, `anthropic-version`) and the SSE event shape
+  (`content_block_delta` / `text_delta`, parsed in `sse.rs`). Screen frames are attached as Anthropic
+  image blocks in `watch.rs::attach_frames`.
+- `src/prompt.ts`: request body (system blocks, cache_control, thinking/effort fields, model names in `types.ts`/`settings.ts`).
+- `secret.rs`: the Credential Manager entry name.
+The line protocol is plain text, so any model that follows the system prompt works; the rest of the app
+doesn't change. Keep rule 3: one hard-coded URL, only from Rust, key never in the webview.
+
+## Checking your work
+
+- `npm test` (vitest, ~70 tests), `npx tsc --noEmit`, `npm run check:no-fs`, `npm run build`.
+- The full Tauri crate needs Windows (or GTK/WebKit on Linux) to compile; CI is the compile check.
+- CI (`.github/workflows/build-windows.yml`, every push): web tests + voice smoke test on Ubuntu; on Windows:
+  `cargo test` (incl. voice faster than real time), installer build, and an **app self-test**
+  (`ARS_SELFTEST=1 ars.exe`) that loads voice + ears, speaks and transcribes a sentence, prints
+  `=== ARS SELFTEST === … === END ===`, then presses the orb's ✕ and must exit (fails on timeout).
+  Read that block in the job log after every change. The installer is the artifact `ARS-windows-installer`.
+- Look up the real run URL with `gh run list` before giving Tommy a link; don't guess it.
+
+## Open items / ideas
+
+- Not yet confirmed on Tommy's PC: tray icon, a box's ✕, 3D models and illustrations (verified headless and in CI only).
+- Photo-realistic image generation isn't built (ARS draws SVG illustrations itself). Would need an image API,
+  called from Rust like ask.rs, with the same key-handling rules.
+- Cancelling (Esc) stops waiting, but the HTTP request finishes in the background.
+- Ideas Tommy mentioned earlier: drawing directly on top of the screen, saved lessons.
