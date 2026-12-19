@@ -1269,6 +1269,16 @@ async function lessonTest(invoke: <T>(cmd: string, args?: Record<string, unknown
     for (let i = 0; i < 60 && (speaker.speaking || inflight); i++) await sleep(500);
     await sleep(1200);
     out.push("new topic after clear:\n" + (await invoke<string>("selftest_windows")));
+    // Study material: the same reader as dropping a PDF on the orb.
+    try {
+      const { SAMPLE_PDF } = await import("./selftest-pdf");
+      const bytes = Uint8Array.from(atob(SAMPLE_PDF), (c) => c.charCodeAt(0));
+      const t2 = performance.now();
+      const m = await loadMaterial(new File([bytes], "calc.pdf", { type: "application/pdf" }));
+      out.push(`material: ${m.pages.length} pages in ${((performance.now() - t2) / 1000).toFixed(1)} s · outline ${m.outline.map((o) => `${o.title} p${o.page}`).join("; ")}`);
+    } catch (e) {
+      out.push(`material: FAILED ${(e as Error).message}`);
+    }
   } catch (e) {
     out.push(`lesson: FAILED ${(e as Error).message}`);
   } finally {

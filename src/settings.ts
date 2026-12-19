@@ -45,7 +45,11 @@ export function loadSettings(store: StorageLike = localStorage): Settings {
 
 /** Saves models, style and voice speed only. The API key never goes into web storage. */
 export function saveSettings(s: Settings, store: StorageLike = localStorage): void {
-  store.setItem(KEY, JSON.stringify({ v: SETTINGS_VERSION, fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode, voiceEngine: s.voiceEngine, voice: s.voice, wake: s.wake, conversation: s.conversation, freedom: s.freedom === true, persona: s.persona }));
+  try {
+    store.setItem(KEY, JSON.stringify({ v: SETTINGS_VERSION, fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode, voiceEngine: s.voiceEngine, voice: s.voice, wake: s.wake, conversation: s.conversation, freedom: s.freedom === true, persona: s.persona }));
+  } catch {
+    /* storage full: the settings still apply until ARS restarts */
+  }
 }
 
 /** Remove a v0 plaintext credential from web storage. Keys live only in Credential Manager. */

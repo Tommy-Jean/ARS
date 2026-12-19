@@ -11,7 +11,8 @@ export type Session = { id: string; title: string; startedAt: number; updatedAt:
 const KEY = "ars.sessions.v1";
 const MAX_SESSIONS = 30;
 const MAX_CMDS_PER_BOARD = 80;
-const MAX_BYTES = 3_000_000;
+/** Web storage is about 5 MB per app (WebKitGTK); sessions get at most 1.5 MB of it. */
+const MAX_BYTES = 1_500_000;
 
 export type Store = Pick<Storage, "getItem" | "setItem">;
 
