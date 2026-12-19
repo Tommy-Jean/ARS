@@ -8,7 +8,7 @@ export type MemStore = Pick<Storage, "getItem" | "setItem">;
 const KEY = "ars.memory.v1";
 const MAX_EXCHANGES = 12;
 const MAX_ANSWER_CHARS = 8000;
-const MAX_NOTES = 40;
+const MAX_NOTES = 60;
 
 type Saved = { history: Turn[]; notes: string[] };
 
@@ -65,6 +65,16 @@ export class Memory {
     const key = n.toLowerCase();
     if (this.data.notes.some((x) => x.toLowerCase() === key)) return;
     this.data.notes = [...this.data.notes, n].slice(-MAX_NOTES);
+    this.save();
+  }
+
+  /** Settings: Tommy edited the list by hand (one note per line). */
+  setNotes(lines: string[]): void {
+    const seen = new Set<string>();
+    this.data.notes = lines
+      .map((l) => l.replace(/^[•\-*]\s*/, "").trim().slice(0, 300))
+      .filter((l) => l && !seen.has(l.toLowerCase()) && seen.add(l.toLowerCase()))
+      .slice(-MAX_NOTES);
     this.save();
   }
 

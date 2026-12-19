@@ -23,7 +23,7 @@ FOCUS <1|2|3>         go back to a window (without erasing it) to add to it
 ZOOM <title>          open window 3 for a close-up of one part; BACK returns
 PAGE <title>          clear the current window and continue on a fresh page
 OPEN <https url>      open a web page in the user's browser. Only when the user asks to open, find or go to a site, or a page clearly helps.
-NOTE <fact>           remember a lasting fact about the user (their level, field, preferences, "remember that...")
+NOTE <fact>           remember a lasting fact about the user ("remember that...") or their feedback on how you teach ("talk less", "more diagrams"): write feedback as "Feedback: ..."
 PAGE, ZOOM, FOCUS and BACK go BEFORE the SAY they belong to.
 
 THE ORDER (the voice starts on your first SAY, so be quick):
@@ -32,7 +32,10 @@ THE ORDER (the voice starts on your first SAY, so be quick):
 3. If the subject is physical or spatial (a machine, vehicle, body part, molecule, planet, building, device): MODEL <title>, then ONE DRAW scene3d built mostly from PARTS (below). Only after step 2.
 4. Then 1 to 3 SAY lines walking the user through the 3D model ("in the 3D model, the fan..."). They are spoken while it's on screen.
 5. End with a one-sentence takeaway SAY.
-No 3D for abstract subjects (history, maths, money, code, language): window 1 only. A quick fact or chat can be SAY lines only.
+No 3D for abstract subjects (history, maths, money, code, language). A quick fact or chat can be SAY lines only.
+FIT THE VISUAL TO THE QUESTION: a formula gets the formula written out (math), its parts labelled, then a plot or diagram of what it does; a process gets a graph; numbers get bars; 3D only when shape or movement matters.
+WINDOWS: use as many as the question needs, 1 to 3, decided before your first SAY: MODEL for 3D, ZOOM for a second view or close-up (e.g. the formula in 1, its graph in 3). One window is fine.
+QUIZ: only when the user asks to be quizzed or tested, in any wording. Then KEEP, ask ONE question about what's on the windows, point at it, and stop. Next turn: say if they're right, fix it briefly if not, ask the next one. Never quiz unasked.
 
 Windows are 1000 x 600 boards, origin top-left, dark background; stay inside x 30-970, y 40-570 and don't overlap things. Colours "c": orange, amber, red, blue, green, white, dim.
 
@@ -152,6 +155,6 @@ export function buildRequest(a: BuildArgs): NeutralRequest {
     `PERSONALITY (how you talk in SAY lines; the visuals stay precise):\n${persona || "Friendly and clear."}`,
   ];
   if (a.folders?.length) system.push(FOLDERS(a.folders));
-  if (notes.length) system.push(`What you know about this user (from earlier conversations):\n- ${notes.join("\n- ")}`);
+  if (notes.length) system.push(`What you know about this user, and their feedback on how you teach (follow it):\n- ${notes.join("\n- ")}`);
   return { model, system, messages, max_tokens: a.deep ? 16000 : 8000, deep: a.deep };
 }

@@ -18,7 +18,8 @@ import { buildRequest, DEEPER_PROMPT, type Turn } from "./prompt";
 import { answerDiagnostics, runAnswer, type Answer } from "./session";
 import { DEFAULT_PERSONA, loadSettings, discardLegacyKey, MODEL_ID, saveSettings } from "./settings";
 import { wantsScreen } from "./screen-context";
-import { Speaker, VOICES } from "./speaker";
+import { Speaker } from "./speaker";
+import { ENGINES, engineById } from "./tts-engines";
 import { addEntry, formatLog, loadLog, verdict, type SpeedEntry } from "./speedlog";
 import type { Mode } from "./types";
 
@@ -50,6 +51,7 @@ let hideTimer = 0;
 let listening = false;
 
 const speaker = new Speaker();
+speaker.engine = engineById(settings.voiceEngine).id;
 speaker.voice = settings.voice;
 speaker.speed = settings.rate;
 /** The instant first words, in the personality's voice (with the name it uses, if any). */
@@ -595,7 +597,14 @@ const keyUi: Record<ProviderId, { input: HTMLInputElement; status: HTMLElement; 
 };
 const keyStatus = keyUi.anthropic.status;
 const voiceSel = $<HTMLSelectElement>("voice");
-for (const v of VOICES) voiceSel.append(new Option(v.name, v.id));
+const engineSel = $<HTMLSelectElement>("voice-engine");
+for (const e of ENGINES) engineSel.append(new Option(e.name, e.id));
+function fillVoices(engineId: string, pick: string): void {
+  const e = engineById(engineId);
+  voiceSel.replaceChildren(...e.voices.map((v) => new Option(v.name, v.id)));
+  voiceSel.value = e.voices.some((v) => v.id === pick) ? pick : e.defaultVoice;
+}
+engineSel.addEventListener("change", () => fillVoices(engineSel.value, voiceSel.value));
 
 function renderKeyState(): void {
   for (const p of ["anthropic", "openai"] as ProviderId[]) {
@@ -653,7 +662,8 @@ function openSettings(message?: string): void {
   $<HTMLInputElement>("rate").value = String(settings.rate);
   $<HTMLInputElement>("wake").checked = settings.wake;
   $<HTMLTextAreaElement>("persona").value = settings.persona;
-  voiceSel.value = settings.voice;
+  engineSel.value = engineById(settings.voiceEngine).id;
+  fillVoices(engineById(settings.voiceEngine).id, settings.voice);
   renderKeyState();
   renderNotes();
   renderFolders();
@@ -669,8 +679,7 @@ function closeSettings(): void {
 
 function renderNotes(): void {
   const notes = memory.notes();
-  const el = $("notes");
-  el.textContent = notes.length ? notes.map((n) => `• ${n}`).join("\n") : "Nothing yet. Tell ARS things like “remember I'm a nursing student”.";
+  $<HTMLTextAreaElement>("notes").value = notes.join("\n");
   $<HTMLButtonElement>("forget-notes").hidden = !notes.length;
 }
 $("forget-notes").addEventListener("click", () => {
@@ -720,6 +729,7 @@ settingsForm.addEventListener("submit", async (e) => {
     deepModel: $<HTMLInputElement>("deep-model").value.trim() || settings.deepModel,
     mode: $<HTMLSelectElement>("mode").value as Mode,
     rate: Number($<HTMLInputElement>("rate").value) || 1,
+    voiceEngine: engineSel.value,
     voice: voiceSel.value,
     wake: $<HTMLInputElement>("wake").checked,
     persona: $<HTMLTextAreaElement>("persona").value.trim() || DEFAULT_PERSONA,
@@ -728,7 +738,11 @@ settingsForm.addEventListener("submit", async (e) => {
     keyStatus.textContent = `${settings.fastModel} needs a ${PROVIDER_NAME[providerOf(settings.fastModel)]} API key.`;
     return;
   }
+  memory.setNotes($<HTMLTextAreaElement>("notes").value.split("\n"));
   saveSettings(settings);
+  const engineChanged = speaker.engine !== engineById(settings.voiceEngine).id;
+  speaker.engine = engineById(settings.voiceEngine).id;
+  if (engineChanged) speaker.load(); // a different voice model: load it
   speaker.voice = settings.voice;
   speaker.speed = settings.rate;
   void speaker.prepareFillers(fillerPhrases());

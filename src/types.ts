@@ -5,6 +5,8 @@ export interface Settings {
   deepModel: string;
   rate: number;
   mode: Mode;
+  /** Voice engine id (tts-engines.ts); Kokoro by default. */
+  voiceEngine?: string;
   voice: string;
   wake: boolean;
   persona: string;

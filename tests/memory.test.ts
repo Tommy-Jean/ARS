@@ -55,3 +55,13 @@ describe("Memory", () => {
     expect(new Memory(s).history()).toEqual([]);
   });
 });
+
+describe("feedback notes edited in Settings", () => {
+  it("keeps one note per line, drops blanks, bullets and duplicates", () => {
+    const store = new Map<string, string>();
+    const m = new Memory({ getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v) });
+    m.addNote("Tommy is a nursing student");
+    m.setNotes(["• Feedback: talk less, draw more", "", "Tommy is a nursing student", "tommy is a nursing student"]);
+    expect(m.notes()).toEqual(["Feedback: talk less, draw more", "Tommy is a nursing student"]);
+  });
+});

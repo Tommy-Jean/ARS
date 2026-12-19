@@ -3,14 +3,10 @@
 // can draw at the pace of the voice. If unavailable, captions and drawings continue without a surprise voice change.
 import type { Voice } from "./choreo";
 
-const TTS_MODEL = "onnx-community/Kokoro-82M-v1.0-ONNX";
+import { DEFAULT_ENGINE, engineById } from "./tts-engines";
 
-export const VOICES = [
-  { id: "bm_george", name: "George · British, calm (default)" },
-  { id: "bm_fable", name: "Fable · British, lighter" },
-  { id: "bf_emma", name: "Emma · British" },
-  { id: "af_heart", name: "Heart · American" },
-] as const;
+/** The default engine's voices (kept for older imports). */
+export const VOICES = engineById(DEFAULT_ENGINE).voices;
 
 type Item = {
   id: number;
@@ -28,6 +24,8 @@ const LOAD_TIMEOUT_MS = 90_000;
 const SENTENCE_TIMEOUT_MS = 18_000;
 
 export class Speaker implements Voice {
+  /** Which voice engine (tts-engines.ts). Only Kokoro exists today. */
+  engine = DEFAULT_ENGINE;
   voice = "bm_george";
   speed = 1;
   state: "loading" | "ready" | "fallback" = "loading";
@@ -70,7 +68,7 @@ export class Speaker implements Voice {
           import("./local-models"),
         ]);
         useLocalModels({ blockOtherHosts: false });
-        const tokenizer = await AutoTokenizer.from_pretrained(TTS_MODEL);
+        const tokenizer = await AutoTokenizer.from_pretrained(engineById(this.engine).model);
         this.log.push(`voice ${Math.round(performance.now())} ms: phonemes and tokenizer ready`);
         // Kokoro's own pipeline, with the model call handed to the app's native ONNX Runtime.
         const native = async (inputs: { input_ids: { data: BigInt64Array }; style: { data: Float32Array }; speed: { data: Float32Array } }) => {

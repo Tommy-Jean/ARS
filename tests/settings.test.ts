@@ -9,7 +9,7 @@ function fakeStorage(initial?: unknown): StorageLike & { raw(): string | null } 
 describe("settings", () => {
   it("moves settings saved by the GPT-only build back to Haiku and Sonnet, keeping everything else", () => {
     const s = loadSettings(fakeStorage({fastModel:"gpt-6.2-sol",deepModel:"gpt-6.2-sol",rate:1.2,voice:"bf_emma",persona:"Be concise"}));
-    expect(s).toEqual({fastModel:"claude-haiku-5-5",deepModel:"claude-sonnet-5-5",rate:1.2,mode:"teach",voice:"bf_emma",wake:true,persona:"Be concise"});
+    expect(s).toEqual({fastModel:"claude-haiku-5-5",deepModel:"claude-sonnet-5-5",rate:1.2,mode:"teach",voiceEngine:"kokoro",voice:"bf_emma",wake:true,persona:"Be concise"});
   });
   it("after that, keeps any Claude or GPT model the user picked", () => {
     const st = fakeStorage();

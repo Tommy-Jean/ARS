@@ -32,7 +32,7 @@ describe("provider-neutral request", () => {
 
   it("stays short, because every word is read before the first word is spoken", () => {
     const t = systemText(buildRequest({ question: "q", history: [], settings, deep: false }));
-    expect(t.length).toBeLessThan(11000);
+    expect(t.length).toBeLessThan(12500);
   });
 
   it("lists shared folders and how to read them only when there are some", () => {
