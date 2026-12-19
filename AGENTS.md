@@ -224,7 +224,8 @@ when the last run did NOT end that way. Plain prose from the model is now spoken
     (`feedLive`); first sound ~200 ms after a sentence starts, RTF ~0.37 on 2 cores. No speed control (Kokoro only).
     Settings saved before it move to Pocket/Jean once (`voiceV` 2). **Chatterbox-Turbo NOT wired in**: measured q4 on
     CPU (2 cores) = 8 s for a 5 s sentence and its decoder isn't streaming, so first sound would be seconds late without
-    a GPU; the GPU needs ONNX Runtime with CUDA + cuDNN installed on his PC. Waiting for Tommy's call (samples sent).
+    a GPU; the GPU needs ONNX Runtime with CUDA + cuDNN installed on his PC. Tommy heard the samples (2026-12-19
+    17:19) and decided: Pocket only for now, no Chatterbox.
     Hugging Face stays out of the app at runtime (models are fetched at build time only).
   - Log 2026-12-19 16:21 ("didn't draw anything or use any windows"): the first circle on his screen made tao panic
     (`event_loop.rs:459`, the never-shown overlay had no GDK window when "ignore clicks" was set); after that every
