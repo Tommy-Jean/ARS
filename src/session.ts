@@ -1,4 +1,4 @@
-import { isAction, isScene, LineSplitter, parseLine, type Cmd, type DrawCmd } from "./protocol";
+import { isAction, isScene, LineSplitter, parseLine, splitMarkers, type Cmd, type DrawCmd } from "./protocol";
 
 export type Usage = { input?: number | null; output?: number | null; cacheRead?: number | null; cacheWrite?: number | null };
 export type StreamEvent = { t: "text"; s: string } | { t: "thinking" } | { t: "usage"; u: Usage } | { t: "done" };
@@ -74,7 +74,7 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
       if (cmd.k === "model" || (inModel && isDraw(cmd))) res.modelChars += line.length + 1;
       if (cmd.k === "say") {
         if (res.firstSayMs === null) res.firstSayMs = Math.round(now() - t0);
-        res.spoken.push(cmd.t);
+        res.spoken.push(splitMarkers(cmd.t).text);
       }
       if (isDraw(cmd) && cmd.k !== "clear") {
         const audit=res.visual; audit.kinds[cmd.k]=(audit.kinds[cmd.k]??0)+1;

@@ -65,13 +65,33 @@ export type Cmd =
   | ({ k: "curve"; p: [number, number, number, number, number, number]; c: Color; w: number; head?: true } & Dash)
   | { k: "path"; d: Pt[]; c: Color; w: number }
   | { k: "text"; p: Pt; t: string; c: Color; s: number }
+  | { k: "erase"; id: string }
   | { k: "clear" };
 
 /** Commands that are not drawn but steer the session. */
 export type SceneCmd = Extract<Cmd, { k: "page" } | { k: "zoom" } | { k: "back" } | { k: "focus" }>;
 /** Commands that act outside the windows (open a site, read a shared folder) or open window 2. */
 export type ActionCmd = Extract<Cmd, { k: "model" } | { k: "open" } | { k: "list" } | { k: "read" } | { k: "resume" }>;
-export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "keep" } | { k: "say" } | { k: "note" } | SceneCmd | ActionCmd>;
+/** A drawing. `id` names it, so speech can point at it and a later DRAW with the same id replaces it. */
+export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "keep" } | { k: "say" } | { k: "note" } | SceneCmd | ActionCmd> & { id?: string };
+/** A drawing's name: short, letters, digits, - and _. */
+export const DRAW_ID = /^[a-z0-9][a-z0-9_-]{0,23}$/i;
+/** Speech markers: "{fan}" in a SAY line means "point at the drawing called fan now". */
+const MARKER = /\{([a-z0-9][a-z0-9_-]{0,23})\}/gi;
+/** A SAY line without its markers, plus where each marker sits (0..1 along the sentence). */
+export function splitMarkers(say: string): { text: string; marks: { id: string; at: number }[] } {
+  const raw: { id: string; pos: number }[] = [];
+  let text = "";
+  let last = 0;
+  for (const m of say.matchAll(MARKER)) {
+    text += say.slice(last, m.index);
+    raw.push({ id: m[1].toLowerCase(), pos: text.length });
+    last = (m.index ?? 0) + m[0].length;
+  }
+  text = (text + say.slice(last)).replace(/\s{2,}/g, " ").trim();
+  const n = Math.max(1, text.length);
+  return { text, marks: raw.map((r) => ({ id: r.id, at: Math.min(1, r.pos / n) })) };
+}
 export const isAction = (c: Cmd): c is ActionCmd => c.k === "model" || c.k === "open" || c.k === "list" || c.k === "read" || c.k === "resume";
 
 export const isScene = (c: Cmd): c is SceneCmd => c.k === "page" || c.k === "zoom" || c.k === "back" || c.k === "focus";
@@ -152,6 +172,12 @@ export function parseLine(line: string): Cmd | null {
   } catch {
     return null;
   }
+  const cmd = parseDraw(o);
+  if (cmd && cmd.k !== "screen" && typeof o.id === "string" && DRAW_ID.test(o.id.trim())) (cmd as DrawCmd).id = o.id.trim().toLowerCase();
+  return cmd;
+}
+
+function parseDraw(o: Record<string, unknown>): Cmd | null {
   const p = Array.isArray(o.p) ? (o.p as unknown[]) : [];
   const fill = o.fill === true ? { fill: true as const } : {};
   const dash = o.dash === true ? { dash: true as const } : {};
@@ -254,6 +280,8 @@ export function parseLine(line: string): Cmd | null {
     }
     case "clear":
       return { k: "clear" };
+    case "erase":
+      return typeof o.id === "string" && DRAW_ID.test(o.id.trim()) ? { k: "erase", id: o.id.trim().toLowerCase() } : null;
     default:
       return null;
   }

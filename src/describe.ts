@@ -9,6 +9,11 @@ const list = (xs: (string | undefined)[], n = 8) => {
 };
 
 export function describeDraw(c: DrawCmd): string {
+  const what = describeKind(c);
+  return c.id ? `${what} #${c.id}` : what;
+}
+
+function describeKind(c: DrawCmd): string {
   switch (c.k) {
     case "graph": return `diagram: ${c.nodes.map((n) => n.t).join(c.dir === "LR" ? " → " : " / ")}`;
     case "scene3d": {
@@ -26,6 +31,7 @@ export function describeDraw(c: DrawCmd): string {
     case "svg": return "illustration";
     case "screen": return "mark on the user's screen";
     case "clear": return "cleared";
+    case "erase": return `erased #${c.id}`;
     default: return c.k;
   }
 }

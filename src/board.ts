@@ -265,6 +265,7 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
   switch (c.k) {
     case "screen": // desktop marks never belong on boards
     case "clear":
+    case "erase":
       return [];
     case "text":
       return [{ t: "text", x: c.p[0], y: c.p[1], s: c.t, c: c.c, size: c.s }];
@@ -382,9 +383,11 @@ const ctx = canvas.getContext("2d")!;
 const stage = $("stage");
 
 type Job = { cmd: DrawCmd; dur: number; prims?: Promise<Prim[]> };
-let done: Prim[][] = [];
+/** Finished drawings, in order. `id` is the name the model gave it (for pointing and replacing). */
+type Drawn = { prims: Prim[]; id?: string; cmd: DrawCmd };
+let done: Drawn[] = [];
 let jobs: Job[] = [];
-let cur: { prims: Prim[]; total: number; t0: number; dur: number; clear: boolean } | null = null;
+let cur: { prims: Prim[]; total: number; t0: number; dur: number; clear: boolean; id?: string; cmd: DrawCmd } | null = null;
 let loading = false;
 let generation = 0;
 let raf = 0;
@@ -538,7 +541,7 @@ function render(now: number): void {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(view.k, 0, 0, view.k, view.ox, view.oy);
-  for (const prims of done) for (const p of prims) safeDraw(p, 1);
+  for (const d of done) for (const p of d.prims) safeDraw(p, 1);
   if (cur) {
     const f = Math.min(1, (now - cur.t0) / cur.dur);
     const tip = drawPrims(cur.prims, cur.total, f);
@@ -553,6 +556,7 @@ function render(now: number): void {
       ctx.fill();
     }
   }
+  drawHighlights(now);
 }
 
 async function next(): Promise<void> {
@@ -566,6 +570,12 @@ async function next(): Promise<void> {
     return; // a reset invalidated this asynchronous job
   }
   loading = false;
+  if (j.cmd.k === "erase") {
+    removeDrawn(j.cmd.id);
+    render(performance.now());
+    void next();
+    return;
+  }
   if (!prims.length && j.cmd.k !== "clear") recordRenderSkip();
   if (j.cmd.k === "clear" || (j.cmd.k === "scene3d" && j.cmd.replace && prims.some(p => p.t === "three"))) {
     done = [];
@@ -578,7 +588,9 @@ async function next(): Promise<void> {
     stage.appendChild(p.s3.el);
     placeScenes();
   }
-  cur = { prims, total: prims.reduce((a, p) => a + weight(p), 0) || 1, t0: performance.now(), dur: j.dur, clear: j.cmd.k === "clear" };
+  // Same name as something already drawn: the new drawing replaces it.
+  if (j.cmd.id) removeDrawn(j.cmd.id);
+  cur = { prims, total: prims.reduce((a, p) => a + weight(p), 0) || 1, t0: performance.now(), dur: j.dur, clear: j.cmd.k === "clear", id: j.cmd.id, cmd: j.cmd };
   kick();
 }
 
@@ -586,11 +598,11 @@ function tick(now: number): void {
   raf = 0;
   render(now);
   if (cur && now - cur.t0 >= cur.dur) {
-    if (!cur.clear) done.push(cur.prims);
+    if (!cur.clear) done.push({ prims: cur.prims, id: cur.id, cmd: cur.cmd });
     cur = null;
     void next();
   }
-  if (cur) kick();
+  if (cur || highlights.length) kick();
 }
 
 function kick(): void {
@@ -637,6 +649,7 @@ export function boardBusy(): boolean {
 
 export function resetBoard(title = "…"): void {
   generation++;
+  highlights = [];
   renderSkips=0;failedPrims=new WeakSet<Prim>();receiveAudit("");
   clearScenes();
   done = [];
@@ -650,6 +663,150 @@ export function resetBoard(title = "…"): void {
   setStatus("");
   render(performance.now());
 }
+
+// --- named drawings: replace, erase, point at --------------------------------------------------
+/** Remove every finished drawing called `id` (and its 3D view, if it had one). */
+function removeDrawn(id: string): void {
+  const gone = done.filter((d) => d.id === id);
+  if (!gone.length) return;
+  done = done.filter((d) => d.id !== id);
+  for (const d of gone) for (const p of d.prims) {
+    if (p.t !== "three") continue;
+    const i = scenes.findIndex((x) => x.s3 === p.s3);
+    if (i >= 0) scenes.splice(i, 1)[0].s3.dispose();
+  }
+}
+
+type Rect = [number, number, number, number];
+/** Where a drawing sits on the board (board units). */
+function boundsOf(prims: Prim[]): Rect | null {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const add = (x: number, y: number) => { if (Number.isFinite(x) && Number.isFinite(y)) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } };
+  for (const p of prims) {
+    if (p.t === "stroke") for (const q of p.pts) add(q[0], q[1]);
+    else if (p.t === "fill") for (const q of p.path) add(q[0], q[1]);
+    else if (p.t === "text") {
+      const w = textW(p.s, p.size);
+      const left = p.align === "center" ? p.x - w / 2 : p.align === "right" ? p.x - w : p.x;
+      add(left, p.y - p.size); add(left + w, p.y + p.size * 0.3);
+    } else if (p.t === "image") { add(p.x, p.y); add(p.x + p.w, p.y + p.h); }
+    else if (p.t === "three") { add(p.area[0], p.area[1]); add(p.area[0] + p.area[2], p.area[1] + p.area[3]); }
+    else if (p.t === "simulation") { const a = p.cmd.area; add(a[0], a[1]); add(a[0] + a[2], a[1] + a[3]); }
+  }
+  return x1 >= x0 ? [x0, y0, x1 - x0, y1 - y0] : null;
+}
+
+/** Circles on the board: ARS pointing at what it's talking about (orange), or Tommy's own mark (blue). */
+type Highlight = { r: Rect; t0: number; who: "ars" | "you" };
+let highlights: Highlight[] = [];
+const HIGHLIGHT_MS = 2600;
+
+function ellipsePts(r: Rect, pad: number): Pt[] {
+  const cx = r[0] + r[2] / 2, cy = r[1] + r[3] / 2;
+  const rx = r[2] / 2 + pad, ry = r[3] / 2 + pad;
+  const pts: Pt[] = [];
+  // A hand-drawn loop: starts top-left and overshoots a little.
+  for (let i = 0; i <= 56; i++) {
+    const a = -2.4 + (i / 56) * Math.PI * 2.12;
+    const wob = 1 + 0.03 * Math.sin(i * 1.7);
+    pts.push([cx + Math.cos(a) * rx * wob, cy + Math.sin(a) * ry * wob]);
+  }
+  return pts;
+}
+
+function drawHighlights(now: number): void {
+  highlights = highlights.filter((h) => now - h.t0 < (h.who === "you" ? HIGHLIGHT_MS * 2 : HIGHLIGHT_MS));
+  for (const h of highlights) {
+    const age = now - h.t0;
+    const life = h.who === "you" ? HIGHLIGHT_MS * 2 : HIGHLIGHT_MS;
+    const drawF = Math.min(1, age / 380);
+    const alpha = age > life - 500 ? Math.max(0, (life - age) / 500) : 1;
+    const pts = ellipsePts(h.r, h.who === "you" ? 6 : 12);
+    const part = partialPolyline(pts, drawF);
+    if (part.length < 2) continue;
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = h.who === "you" ? INK.blue : INK.orange;
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = "round";
+    ctx.setLineDash(h.who === "you" ? [10, 7] : []);
+    ctx.beginPath();
+    ctx.moveTo(part[0][0], part[0][1]);
+    for (const q of part.slice(1)) ctx.lineTo(q[0], q[1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+}
+
+/** ARS says "{fan}": circle the drawing called fan (finished or still being drawn). */
+export function pointAt(id: string): boolean {
+  const d = [...done].reverse().find((x) => x.id === id);
+  const prims = d?.prims ?? (cur?.id === id ? cur.prims : null);
+  const r = prims ? boundsOf(prims) : null;
+  if (!r) return false;
+  highlights = highlights.filter((h) => h.who !== "ars");
+  highlights.push({ r, t0: performance.now(), who: "ars" });
+  glow();
+  kick();
+  return true;
+}
+
+/** This window is what ARS is talking about now: a short glow on its border. */
+let glowTimer = 0;
+export function glow(): void {
+  const el = document.querySelector(".board");
+  if (!el) return;
+  el.classList.add("focused");
+  clearTimeout(glowTimer);
+  glowTimer = window.setTimeout(() => el.classList.remove("focused"), 1600);
+}
+
+/** What's inside a rectangle Tommy marked: names and short descriptions of the drawings there. */
+function drawingsIn(r: Rect): { ids: string[]; what: string[] } {
+  const hit = (b: Rect) => b[0] < r[0] + r[2] && b[0] + b[2] > r[0] && b[1] < r[1] + r[3] && b[1] + b[3] > r[1];
+  const ids: string[] = [], what: string[] = [];
+  for (const d of done) {
+    const b = boundsOf(d.prims);
+    if (!b || !hit(b)) continue;
+    if (d.id && !ids.includes(d.id)) ids.push(d.id);
+    const k = d.cmd.k;
+    const label = "t" in d.cmd && typeof d.cmd.t === "string" ? `${k} "${d.cmd.t}"` : k === "math" ? `formula ${(d.cmd as { tex: string }).tex}` : k;
+    if (!what.includes(label)) what.push(label);
+  }
+  return { ids: ids.slice(0, 8), what: what.slice(0, 8) };
+}
+
+/** Tommy clicks or circles part of the board: mark it, and tell the orb (it starts listening). */
+let pointing: { pts: Pt[]; id: number } | null = null;
+function toBoard(e: PointerEvent): Pt {
+  const r = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  return [((e.clientX - r.left) * dpr - view.ox) / view.k, ((e.clientY - r.top) * dpr - view.oy) / view.k];
+}
+canvas.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  canvas.setPointerCapture(e.pointerId);
+  pointing = { pts: [toBoard(e)], id: e.pointerId };
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (pointing?.id === e.pointerId) pointing.pts.push(toBoard(e));
+});
+canvas.addEventListener("pointerup", (e) => {
+  if (pointing?.id !== e.pointerId) return;
+  const pts = pointing.pts;
+  pointing = null;
+  const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+  let r: Rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+  const click = r[2] < 12 && r[3] < 12;
+  if (click) r = [r[0] - 40, r[1] - 30, 80, 60];
+  highlights = highlights.filter((h) => h.who !== "you");
+  highlights.push({ r, t0: performance.now(), who: "you" });
+  kick();
+  const inside = drawingsIn(r);
+  onPointed?.({ rect: r.map((v) => Math.round(v)) as Rect, click, ...inside });
+});
+export let onPointed: ((p: { rect: Rect; click: boolean; ids: string[]; what: string[] }) => void) | null = null;
+export function setOnPointed(f: typeof onPointed): void { onPointed = f; }
 
 // Native app event wiring. A normal browser has no Tauri bridge.
 if (inApp()) {
@@ -670,6 +827,9 @@ if (inApp()) {
     setStatus(e.payload.text, e.payload.kind ?? ""),
   );
   void me.listen<string>("board:diagnostics", (e)=>receiveAudit(e.payload));
+  void me.listen<{ id: string }>("board:point", (e) => { if (!pointAt(e.payload.id)) glow(); });
+  void me.listen("board:glow", () => glow());
+  setOnPointed((p) => void emit("ars:pointed", { label: me.label, ...p }));
   void me.listen<{ available: boolean; running: boolean }>("board:deep", (e) => {
     deeper.hidden = !e.payload.available && !e.payload.running;
     deeper.disabled = e.payload.running;

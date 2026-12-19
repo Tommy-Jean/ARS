@@ -10,7 +10,7 @@ import {
 import { BoxRouter, type Box, type BoxAction } from "./boxes";
 import { Choreographer } from "./choreo";
 import { Memory } from "./memory";
-import { isAction, isScene, type DrawCmd, type SceneCmd, type ScreenMark } from "./protocol";
+import { isAction, isScene, splitMarkers, type DrawCmd, type SceneCmd, type ScreenMark } from "./protocol";
 import { describeDraw } from "./describe";
 import { Mic } from "./mic";
 import { Orb, type OrbMode } from "./orb";
@@ -111,8 +111,15 @@ let boxChain: Promise<string> = Promise.resolve("board");
 let latestAudit = "";
 /** What's drawn in each window, in a few words, so follow-ups keep the context. */
 const boardContent: Record<Box, string[]> = { 1: [], 2: [], 3: [] };
+/** Which window holds each named drawing, so "{fan}" in speech points in the right window. */
+const boardIds: Record<Box, Set<string>> = { 1: new Set(), 2: new Set(), 3: new Set() };
+const LABEL: Record<Box, string> = { 1: "board", 2: "board-2", 3: "board-3" };
 function noteDrawn(box: Box, cmds: DrawCmd[]): void {
   sessions.addDraws(liveSession, box, cmds);
+  for (const c of cmds) {
+    if (c.k === "erase") for (const b of [1, 2, 3] as Box[]) boardIds[b].delete(c.id);
+    else if (c.id) { for (const b of [1, 2, 3] as Box[]) boardIds[b].delete(c.id); boardIds[box].add(c.id); }
+  }
   for (const c of cmds) if (c.k !== "screen") boardContent[box].push(describeDraw(c));
   boardContent[box] = boardContent[box].slice(-12);
 }
@@ -132,6 +139,7 @@ function applyBox(a: BoxAction): void {
     const label = await openBoard(a.box).catch(() => prev);
     if (a.reset !== undefined) {
       boardContent[a.box] = [];
+      boardIds[a.box].clear();
       await emitTo(label, "board:reset", { title: a.reset }).catch(() => {});
     }
     if (latestAudit) await emitTo(label,"board:diagnostics",latestAudit).catch(()=>{});
@@ -155,6 +163,7 @@ function openModelWindow(title: string): void {
   if (!inApp()) return;
   router.side(title);
   boardContent[2] = [];
+  boardIds[2].clear();
   boxChain = boxChain.then(async (prev) => {
     const label = await openBoard(2).catch(() => "board-2");
     await emitTo(label, "board:reset", { title }).catch(() => {});
@@ -162,6 +171,28 @@ function openModelWindow(title: string): void {
     return prev;
   });
 }
+/** ARS's speech reached "{id}": circle that drawing, in whichever window holds it. */
+function pointAtDrawing(id: string): void {
+  if (!inApp()) return;
+  const box = ([1, 2, 3] as Box[]).find((b) => boardIds[b].has(id));
+  if (!box) return;
+  void emitTo(LABEL[box], "board:point", { id }).catch(() => {});
+}
+
+/** Tommy clicked or circled part of a window: the next question is about that. */
+type Pointed = { label: string; rect: [number, number, number, number]; click: boolean; ids: string[]; what: string[]; at: number };
+let pointed: Pointed | null = null;
+function pointedContext(): string {
+  const p = pointed;
+  pointed = null;
+  if (!p || performance.now() - p.at > 90_000) return "";
+  const box = p.label === "board-2" ? 2 : p.label === "board-3" ? 3 : 1;
+  const [x, y, w, h] = p.rect;
+  const names = p.ids.length ? `, the drawings ${p.ids.map((i) => `#${i}`).join(", ")}` : "";
+  const what = p.what.length ? ` (${p.what.join("; ")})` : "";
+  return `[The user ${p.click ? "clicked" : "circled"} part of window ${box}: around x ${x}-${x + w}, y ${y}-${y + h}${names}${what}. "This", "that" and "here" mean it. To zoom in, ZOOM; to add detail, KEEP + FOCUS ${box} and draw next to it.]`;
+}
+
 /** A 3D model drawing: straight to window 2, as soon as it arrives (not timed to speech). */
 function drawInModelWindow(cmd: DrawCmd): void {
   if (!inApp()) return;
@@ -379,6 +410,7 @@ async function ask(question: string, deep = false): Promise<void> {
     (sc) => { ensureBoard(); scene(sc); },
     (text) => {
       if (my !== gen) return;
+      text = splitMarkers(text).text;
       if (firstPlaybackMs === null) {
         firstPlaybackMs = since();
         timer.voice = firstPlaybackMs;
@@ -397,6 +429,7 @@ async function ask(question: string, deep = false): Promise<void> {
     },
   );
   choreo = c;
+  c.onPoint = (id) => { if (my === gen) pointAtDrawing(id); };
 
   let first = true;
   let inModel = false;
@@ -404,7 +437,8 @@ async function ask(question: string, deep = false): Promise<void> {
   const continuation: Turn[] = [];
   // "Pull up yesterday's calculus": the saved sessions go with this question only.
   const recall = !deep && wantsRecall(question) ? recallContext(sessions.all()) : null;
-  const asked = recall ? `${question}\n${recall.text}` : question;
+  const pointNote = pointedContext();
+  const asked = [question, pointNote, recall?.text].filter(Boolean).join("\n");
   const request0 = buildRequest({ question: asked, history: memory.history(), settings, deep, notes: memory.notes(), boardSlots, folders: sharedFolders });
   try {
     // One round normally. If the answer asks to LIST/READ shared folders, ARS reads them
@@ -456,7 +490,7 @@ async function ask(question: string, deep = false): Promise<void> {
           } else if (cmd.k === "say") {
             if (!firstSpokenLine) {
               firstSpokenLine = true;
-              show(cmd.t, "Preparing natural voice…");
+              show(splitMarkers(cmd.t).text, "Preparing natural voice…");
             }
             c.say(cmd.t);
           } else if (cmd.k === "note") memory.addNote(cmd.t);
@@ -623,6 +657,11 @@ window.addEventListener("keydown", (e) => {
 
 if (inApp()) {
   void onEvent("ars-hotkey", () => void talk());
+  // Tommy pointed at part of a window: ARS listens for his question about it.
+  void onEvent<Omit<Pointed, "at">>("ars:pointed", (e) => {
+    pointed = { ...e.payload, at: performance.now() };
+    if (!listening) void talk();
+  });
   void onEvent("ars:deeper", goDeeper);
   void onEvent("ars:cancel", () => {
     cancel();

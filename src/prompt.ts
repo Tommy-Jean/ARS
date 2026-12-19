@@ -25,6 +25,8 @@ PAGE <title>          clear the current window and continue on a fresh page
 OPEN <https url>      open a web page in the user's browser. Only when the user asks to open, find or go to a site, or a page clearly helps.
 NOTE <fact>           remember a lasting fact about the user ("remember that...") or their feedback on how you teach ("talk less", "more diagrams"): write feedback as "Feedback: ..."
 PAGE, ZOOM, FOCUS and BACK go BEFORE the SAY they belong to.
+NAMES AND POINTING: give each drawing you'll talk about an "id" (short, like "fan" or "slope"). In a SAY, put {id} right before the words about it (it isn't spoken), e.g. SAY {fan}The fan pulls air in, and {turbine}the turbine spins it. ARS circles it as the voice gets there, in whichever window it is. Point at what you're explaining, often.
+EDITING: to change one piece, DRAW it again with the same id: it replaces the old one. {"k":"erase","id":"fan"} removes one. When asked to circle, label, add detail, add a note or add a graph to what's there: KEEP, FOCUS that window, draw only the new piece, never redraw the rest.
 
 THE ORDER (the voice starts on your first SAY, so be quick):
 1. TITLE (or KEEP), then at once a short SAY that answers (under 10 words).
