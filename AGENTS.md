@@ -119,7 +119,7 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
 
 ## Decisions already made (don't undo without a reason)
 
-- **Voice runs natively in Rust** (`tts.rs`, ONNX Runtime 1.31 via `ort` 2.0.0-rc.15, model embedded with
+- **Voice runs natively in Rust** (`pocket.rs` Pocket TTS, the default since 2026-12-19; `tts.rs` Kokoro; ONNX Runtime 1.31 via `ort` 2.0.0-rc.15, model embedded with
   `include_bytes!` from `src-tauri/models/kokoro-q8.onnx`, fetched by `npm run models`). kokoro-js only does
   text → phonemes/tokens in the webview. Reason: ONNX Runtime's wasm helper threads crash inside WebView2
   ("Uncaught [object Event]"), which made the in-browser voice hang. Natural voice stays preferred; if local synthesis is unavailable, continue with captions and drawings rather than silently switching to the Windows voice. Bound native voice generation to one in-flight call and never wait indefinitely for playback.
@@ -215,17 +215,31 @@ when the last run did NOT end that way. Plain prose from the model is now spoken
     3 ("Quiz", `router.quiz()`), clickable or answered by voice ("B", "the second one", the choice's words); ARS decides
     right/wrong itself, keeps score, and asks the model to explain and ask the next (`answerPrompt`). Memory crash: not
     fixed yet, watch the `memory` lines.
-  - Voices (Tommy, 2026-12-19): he picked Pocket TTS (Kyutai, CPU, ships in the installer) and Chatterbox-Turbo (GPU,
-    optional download from Hugging Face: Tommy OK'd huggingface.co as a third allowed host, for model downloads only),
-    voices "Jean" and "Michael". This workspace can't reach Hugging Face: test the voices in CI (it can) and fetch the
-    WAVs as artifacts.
+  - Voices (Tommy, 2026-12-19): he picked Pocket TTS (Kyutai, CPU) and Chatterbox-Turbo (GPU), voices "Jean" and
+    "Michael". **Pocket TTS is done and the default** (`src-tauri/src/pocket.rs`, a Rust port of KevinAHM's
+    pocket_tts_onnx.py, checked against it sample by sample with no noise): int8 models (~125 MB) compiled in from
+    `src-tauri/models/pocket/` (`npm run models`), voices = precomputed voice embeddings `src-tauri/voices/pocket-*.bin`
+    (start marker + mimi_encoder output of the WAVs; Jean = EARS p010, CC BY-NC; Michael = VCTK p360, CC BY). Audio is
+    streamed to the webview through a Tauri Channel (`pocket_say`), speaker.ts plays pieces as they arrive
+    (`feedLive`); first sound ~200 ms after a sentence starts, RTF ~0.37 on 2 cores. No speed control (Kokoro only).
+    Settings saved before it move to Pocket/Jean once (`voiceV` 2). **Chatterbox-Turbo NOT wired in**: measured q4 on
+    CPU (2 cores) = 8 s for a 5 s sentence and its decoder isn't streaming, so first sound would be seconds late without
+    a GPU; the GPU needs ONNX Runtime with CUDA + cuDNN installed on his PC. Waiting for Tommy's call (samples sent).
+    Hugging Face stays out of the app at runtime (models are fetched at build time only).
+  - Log 2026-12-19 16:21 ("didn't draw anything or use any windows"): the first circle on his screen made tao panic
+    (`event_loop.rs:459`, the never-shown overlay had no GDK window when "ignore clicks" was set); after that every
+    window op failed silently (boards "at 0,0 0x0"). Fix: `show_screen_marks` realizes the overlay's GTK window first;
+    the self-test now draws a screen circle and checks the windows (`lesson: screen mark shown, windows afterwards
+    fine`, CI greps it). Same log: the orb's WebKit process grew to 7-11 GB (GPU leak on NVIDIA): orb + overlay now draw
+    without the GPU (`HardwareAccelerationPolicy::Never`, `ARS_ORB_GPU=1` to undo) and the orb is capped at 30 fps.
+    Window pictures no longer throw on a 0x0 window (they log "this window has no size" instead).
 - **Built overnight 2026-12-19 on `claude/ars-full-list` (Tommy said: do the whole list, no stopping). CI-green on Windows +
   Linux, but NOT yet tried by Tommy; anything he reports wrong comes first:**
   - Ubuntu/Wayland: ARS runs through XWayland (`GDK_BACKEND=x11`, set in `prefer_x11_on_wayland` before GTK starts) so
     always-on-top and window positions work (GNOME ignores both for native Wayland apps). `ARS_NATIVE_WAYLAND=1` opts out.
   - Feedback notes (NOTE "Feedback: …") + Settings shows notes as an editable list; quiz only on request (prompt).
   - Visuals fit the question; Haiku picks 1-3 windows (prompt). Rust still caps at 3 windows.
-  - Voice engine plug: `src/tts-engines.ts` + "Voice engine" setting (Kokoro only).
+  - Voice engine plug: `src/tts-engines.ts` + "Voice engine" setting (Pocket TTS default, Kokoro).
   - Daily API cost: Rust passes token counts (`sse::usage_of`, `AskEvent::Usage`); `src/cost.ts`; Settings → API cost.
   - Saved sessions (`src/sessions.ts`): each topic saved as a recipe; "pull up yesterday's calculus" adds the list to the
     question and Haiku answers `RESUME <n>`.
