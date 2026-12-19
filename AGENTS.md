@@ -86,7 +86,8 @@ What Tommy has asked for so far (all built):
 
 ## Branches (important)
 
-As of 2026-12-19, **current work is on branch `claude/ars-full-list`**, on top of `claude/wayland-screenshots` →
+As of 2026-12-19 (afternoon), **current work is on branch `claude/ars-test-fixes`** (fixes from Tommy's first Ubuntu
+test, plus test logs), on top of `claude/ars-full-list` → `claude/wayland-screenshots` →
 `claude/speed-log-voice` → `claude/speed-two-windows` → `codex/visual-playground` (PR #3) → `claude/credential-manager` (PR #2).
 `main` is the old v0. Continue on the newest branch unless Tommy asks to merge or use another branch.
 
