@@ -207,5 +207,20 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
   portal (flash, sound, saved file). So on Wayland `start_watch` runs no 1 fps loop; `ask_stream` takes ONE frame when
   the question needs the screen (2026-12-18, Tommy saw ARS "spamming screenshots"). Turning the eye off now sticks:
   asking a question no longer switches watching back on until Tommy clicks the eye again.
+- **Linux lessons (2026-12-19, ARS run under GNOME's Mutter, headless Wayland + XWayland, plus Xvfb):**
+  - A tao/GTK window that hasn't been shown yet reports outer_size 0 x 0 and a stale position (they're only learned from
+    the window manager's configure events). Never size or place a hidden window from its own outer_size: use the design
+    sizes (`full_size`). That bug put the boxes at the right edge, shrunk to their minimum size and stacked.
+  - Windows created on demand (boxes 2 and 3) load their page asynchronously; events emitted before their listeners exist
+    are lost (boxes 2/3 were empty on Linux). Boxes emit `ars:board-ready`; the orb awaits it (`boardReady`, 8 s max).
+  - WebKitGTK sets the speech recognizer up very slowly (minutes; Windows: seconds), then transcribes fast. Don't give up
+    early on Linux (mic.ts: 600 s). graphOptimizationLevel "basic" cut the set-up by ~30%. A native recognizer in Rust
+    (like the voice) would fix this for good.
+  - `WEBKIT_DISABLE_DMABUF_RENDERER=1` is set on Linux (NVIDIA + WebKitGTK blank windows); WebGL 3D still renders.
+  - WebKitGTK web storage is ~5 MB per app: keep saved data small (sessions <= 1.5 MB).
+  - To test like this: `mutter --wayland --headless --virtual-monitor 1920x1200`, run ARS with WAYLAND_DISPLAY,
+    DISPLAY (Xwayland) and XDG_SESSION_TYPE=wayland, `ARS_SELFTEST=1 ARS_SELFTEST_HOLD=30`, inspect with xdotool/xprop
+    and `import -window`. The self-test's scripted lesson checks window places, all three windows' drawings, saved
+    sessions, "say that again", "clear it" and a PDF.
 - Browser opening, the folder pickers and the key stores are only compile-checked by CI on each system; Tommy tests them by hand.
 - The Linux self-test is non-blocking until it's proven on CI (no sound card or desktop keyring there).
