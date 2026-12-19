@@ -50,6 +50,12 @@ export class Memory {
     this.save();
   }
 
+  /** A saved session was reopened: its conversation becomes the current one. */
+  restore(history: Turn[]): void {
+    this.data.history = history.slice(-MAX_EXCHANGES * 2);
+    this.save();
+  }
+
   newTopic(): void {
     this.data.history = [];
     this.save();

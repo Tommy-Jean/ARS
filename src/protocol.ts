@@ -52,6 +52,7 @@ export type Cmd =
   | { k: "open"; url: string }
   | { k: "list"; path: string }
   | { k: "read"; path: string }
+  | { k: "resume"; n: number }
   | { k: "graph"; area: Area; dir: "LR" | "TB"; nodes: GraphNode[]; edges: GraphEdge[] }
   | { k: "icon"; n: string; p: Pt; s: number; c: Color; t?: string }
   | { k: "math"; tex: string; p: Pt; s: number; c: Color }
@@ -69,9 +70,9 @@ export type Cmd =
 /** Commands that are not drawn but steer the session. */
 export type SceneCmd = Extract<Cmd, { k: "page" } | { k: "zoom" } | { k: "back" } | { k: "focus" }>;
 /** Commands that act outside the windows (open a site, read a shared folder) or open window 2. */
-export type ActionCmd = Extract<Cmd, { k: "model" } | { k: "open" } | { k: "list" } | { k: "read" }>;
+export type ActionCmd = Extract<Cmd, { k: "model" } | { k: "open" } | { k: "list" } | { k: "read" } | { k: "resume" }>;
 export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "keep" } | { k: "say" } | { k: "note" } | SceneCmd | ActionCmd>;
-export const isAction = (c: Cmd): c is ActionCmd => c.k === "model" || c.k === "open" || c.k === "list" || c.k === "read";
+export const isAction = (c: Cmd): c is ActionCmd => c.k === "model" || c.k === "open" || c.k === "list" || c.k === "read" || c.k === "resume";
 
 export const isScene = (c: Cmd): c is SceneCmd => c.k === "page" || c.k === "zoom" || c.k === "back" || c.k === "focus";
 
@@ -120,7 +121,7 @@ const clean = (s: unknown, max: number) =>
   typeof s === "string" ? s.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "";
 
 export function parseLine(line: string): Cmd | null {
-  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|FOCUS|BACK|NOTE|KEEP|MODEL|OPEN|LIST|READ)\b\s*:?\s*(.*)$/i.exec(line);
+  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|FOCUS|BACK|NOTE|KEEP|MODEL|OPEN|LIST|READ|RESUME)\b\s*:?\s*(.*)$/i.exec(line);
   if (!m) return null;
   const kind = m[1].toUpperCase();
   const rest = m[2].trim();
@@ -137,6 +138,7 @@ export function parseLine(line: string): Cmd | null {
     const url = webUrl(rest);
     return url ? { k: "open", url } : null;
   }
+  if (kind === "RESUME") return /^\d{1,2}$/.test(rest) ? { k: "resume", n: Number(rest) } : null;
   if (kind === "LIST" || kind === "READ") {
     const path = localPath(rest);
     return path ? { k: kind === "LIST" ? "list" : "read", path } : null;

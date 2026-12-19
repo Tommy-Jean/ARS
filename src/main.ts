@@ -22,6 +22,7 @@ import { Speaker } from "./speaker";
 import { ENGINES, engineById } from "./tts-engines";
 import { addEntry, formatLog, loadLog, verdict, type SpeedEntry } from "./speedlog";
 import { costReport, recordAnswer } from "./cost";
+import { recallContext, Sessions, wantsRecall, type Session } from "./sessions";
 import type { Mode } from "./types";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -38,6 +39,9 @@ const settingsForm = $<HTMLFormElement>("settings");
 
 let settings = loadSettings();
 const memory = new Memory(localStorage);
+const sessions = new Sessions(localStorage);
+/** The saved session the boards belong to (a new topic starts a new one). */
+let liveSession: Session | null = null;
 let watching = false;
 /** Which providers have a key saved (never the keys themselves). */
 const keysSaved: Record<ProviderId, boolean> = { anthropic: false, openai: false };
@@ -108,6 +112,7 @@ let latestAudit = "";
 /** What's drawn in each window, in a few words, so follow-ups keep the context. */
 const boardContent: Record<Box, string[]> = { 1: [], 2: [], 3: [] };
 function noteDrawn(box: Box, cmds: DrawCmd[]): void {
+  sessions.addDraws(liveSession, box, cmds);
   for (const c of cmds) if (c.k !== "screen") boardContent[box].push(describeDraw(c));
   boardContent[box] = boardContent[box].slice(-12);
 }
@@ -121,6 +126,7 @@ function toBox(event: string, payload?: unknown): void {
   });
 }
 function applyBox(a: BoxAction): void {
+  if (a.reset !== undefined) sessions.resetBoard(liveSession, a.box, a.reset);
   if (!inApp()) return;
   boxChain = boxChain.then(async (prev) => {
     const label = await openBoard(a.box).catch(() => prev);
@@ -145,6 +151,7 @@ if (inApp()) {
 
 /** Window 2 opens beside window 1 right away for the 3D model; window 1 keeps its place. */
 function openModelWindow(title: string): void {
+  sessions.resetBoard(liveSession, 2, title);
   if (!inApp()) return;
   router.side(title);
   boardContent[2] = [];
@@ -163,6 +170,28 @@ function drawInModelWindow(cmd: DrawCmd): void {
     await emitTo("board-2", "board:play", { cmds: [cmd], ms: 1800 }).catch(() => {});
     return prev;
   });
+}
+
+/** Reopen a saved session: redraw its windows from the saved commands and restore its conversation. */
+function restoreSession(s: Session): void {
+  const boards = structuredClone(s.boards);
+  liveSession = s;
+  memory.restore(s.history);
+  boxChain = boxChain.then(async (l) => { await hideExtraBoards().catch(() => {}); return l; });
+  boardContent[1] = boardContent[2] = boardContent[3] = [];
+  const quick = (n: number) => Math.min(2500, 120 * n + 300);
+  const b1 = boards.find((b) => b.box === 1);
+  applyBox(router.start(b1?.title ?? s.title));
+  if (b1?.cmds.length) { noteDrawn(1, b1.cmds); toBox("board:play", { cmds: b1.cmds, ms: quick(b1.cmds.length) }); }
+  const b2 = boards.find((b) => b.box === 2);
+  if (b2) { openModelWindow(b2.title); for (const c of b2.cmds) drawInModelWindow(c); }
+  const b3 = boards.find((b) => b.box === 3);
+  if (b3) {
+    applyBox(router.zoom(b3.title));
+    if (b3.cmds.length) { noteDrawn(3, b3.cmds); toBox("board:play", { cmds: b3.cmds, ms: quick(b3.cmds.length) }); }
+    const back = router.focus(1);
+    if (back) applyBox(back);
+  }
 }
 
 function scene(sc: SceneCmd): void {
@@ -325,6 +354,7 @@ async function ask(question: string, deep = false): Promise<void> {
       // In the same ordered chain, so it can't hide window 2 after the new model opens it.
       boxChain = boxChain.then(async (l) => { await hideExtraBoards().catch(() => {}); return l; });
       boardContent[1] = boardContent[2] = boardContent[3] = [];
+      liveSession = sessions.begin(pendingTitle ?? "Explanation");
       applyBox(router.start(pendingTitle ?? "Explanation"));
     } else applyBox(router.keep());
     boardOpened = true;
@@ -372,12 +402,15 @@ async function ask(question: string, deep = false): Promise<void> {
   let inModel = false;
   const answers: Answer[] = [];
   const continuation: Turn[] = [];
-  const request0 = buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boardSlots, folders: sharedFolders });
+  // "Pull up yesterday's calculus": the saved sessions go with this question only.
+  const recall = !deep && wantsRecall(question) ? recallContext(sessions.all()) : null;
+  const asked = recall ? `${question}\n${recall.text}` : question;
+  const request0 = buildRequest({ question: asked, history: memory.history(), settings, deep, notes: memory.notes(), boardSlots, folders: sharedFolders });
   try {
     // One round normally. If the answer asks to LIST/READ shared folders, ARS reads them
     // and asks again with the results (at most 3 rounds).
     for (let round = 0; round < 3; round++) {
-      const request = round === 0 ? request0 : buildRequest({ question, history: memory.history(), settings, deep, notes: memory.notes(), boardSlots, folders: sharedFolders, continuation });
+      const request = round === 0 ? request0 : buildRequest({ question: asked, history: memory.history(), settings, deep, notes: memory.notes(), boardSlots, folders: sharedFolders, continuation });
       const folderAsks: FolderAsk[] = [];
       const res = await runAnswer({
         body: request,
@@ -410,6 +443,14 @@ async function ask(question: string, deep = false): Promise<void> {
           } else if (cmd.k === "open") {
             if (wantsSite(question)) void openUrl(cmd.url).catch((e) => show((e as Error).message, "", true));
             else offerLink(cmd.url);
+          } else if (cmd.k === "resume") {
+            const id = recall?.ids[cmd.n - 1];
+            const saved = id ? sessions.get(id) : undefined;
+            if (saved) {
+              restoreSession(saved);
+              boardOpened = true;
+              pendingTitle = null;
+            }
           } else if (cmd.k === "list" || cmd.k === "read") {
             if (sharedFolders.length) folderAsks.push({ k: cmd.k, path: cmd.path });
           } else if (cmd.k === "say") {
@@ -438,6 +479,7 @@ async function ask(question: string, deep = false): Promise<void> {
     timer.complete = since();
     c.finish();
     memory.addExchange(question, answers.map((a) => a.raw).join(""));
+    sessions.setHistory(liveSession, memory.history());
     const t = timer.model !== null ? `3D model in ${sec(timer.model)}` : answers[0].visual.firstDrawMs !== null ? `${sec(answers[0].visual.firstDrawMs)} to DRAW` : "No DRAW received";
     toBox("board:status", { text: t, kind: "done" });
     diagnosticResult = { answers, model: request0.model, effort: deep ? "deep" : "fast, no thinking" };
@@ -556,6 +598,7 @@ deeperBtn.addEventListener("click", goDeeper);
 $("new-topic").addEventListener("click", () => {
   cancel();
   memory.newTopic();
+  liveSession = null;
   setDeeper(false);
   router.closed(1);
   boxChain = boxChain.then(() => "board");
