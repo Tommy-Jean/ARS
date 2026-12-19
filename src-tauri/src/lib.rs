@@ -65,13 +65,38 @@ fn own_window_rects(app: &AppHandle) -> Vec<(i32, i32, u32, u32)> {
         .collect()
 }
 
-/// Capture the primary display as a downscaled JPEG, with `hide` rectangles blanked out.
-fn grab_jpeg(max_edge: u32, quality: u8, hide: &[(i32, i32, u32, u32)]) -> Result<Vec<u8>, String> {
+/// The middle of the orb (physical pixels, desktop coordinates). ARS watches the screen
+/// the orb sits on: drag the orb to another monitor and it looks at that one.
+fn orb_center(app: &AppHandle) -> Option<(i32, i32)> {
+    let bar = app.get_webview_window("main")?;
+    let p = bar.outer_position().ok()?;
+    let s = bar.outer_size().ok()?;
+    Some((p.x + s.width as i32 / 2, p.y + s.height as i32 / 2))
+}
+
+/// The monitor the orb is on (falls back to the primary one).
+fn orb_monitor(app: &AppHandle) -> Option<tauri::Monitor> {
+    let bar = app.get_webview_window("main")?;
+    if let Some((x, y)) = orb_center(app) {
+        if let Ok(Some(m)) = bar.monitor_from_point(x as f64, y as f64) {
+            return Some(m);
+        }
+    }
+    bar.current_monitor().ok().flatten().or_else(|| bar.primary_monitor().ok().flatten())
+}
+
+/// Capture the display the orb is on (only that one: never other screens) as a downscaled
+/// JPEG, with `hide` rectangles blanked out.
+fn grab_jpeg(max_edge: u32, quality: u8, hide: &[(i32, i32, u32, u32)], at: Option<(i32, i32)>) -> Result<Vec<u8>, String> {
     let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
-    // Primary display only: never sweep up other screens.
-    let monitor = monitors
-        .iter()
-        .find(|m| m.is_primary().unwrap_or(false))
+    let contains = |m: &xcap::Monitor, (x, y): (i32, i32)| {
+        let (mx, my) = (m.x().unwrap_or(0), m.y().unwrap_or(0));
+        let (mw, mh) = (m.width().unwrap_or(0) as i32, m.height().unwrap_or(0) as i32);
+        x >= mx && y >= my && x < mx + mw && y < my + mh
+    };
+    let monitor = at
+        .and_then(|pt| monitors.iter().find(|m| contains(m, pt)))
+        .or_else(|| monitors.iter().find(|m| m.is_primary().unwrap_or(false)))
         .or_else(|| monitors.first())
         .ok_or("no monitor found")?;
     let mut rgba = monitor.capture_image().map_err(|e| e.to_string())?;
@@ -159,7 +184,7 @@ fn start_watch(app: AppHandle, w: State<Watch>) -> Result<(), String> {
                 std::thread::sleep(FRAME_EVERY);
                 continue;
             }
-            match grab_jpeg(FRAME_EDGE, FRAME_QUALITY, &own_window_rects(&app)) {
+            match grab_jpeg(FRAME_EDGE, FRAME_QUALITY, &own_window_rects(&app), orb_center(&app)) {
                 Ok(jpeg) => {
                     if overlay.as_ref().is_some_and(|win| win.is_visible().unwrap_or(false)) {
                         std::thread::sleep(FRAME_EVERY);
@@ -332,7 +357,8 @@ async fn ask_stream(
         if on_demand_capture() {
             // One picture, now, for this question only.
             let hide = own_window_rects(&app);
-            if let Ok(Ok(jpeg)) = tauri::async_runtime::spawn_blocking(move || grab_jpeg(FRAME_EDGE, FRAME_QUALITY, &hide)).await {
+            let at = orb_center(&app);
+            if let Ok(Ok(jpeg)) = tauri::async_runtime::spawn_blocking(move || grab_jpeg(FRAME_EDGE, FRAME_QUALITY, &hide, at)).await {
                 let frame = watch::Frame {
                     at_ms: w.now_ms(),
                     jpeg_b64: base64::engine::general_purpose::STANDARD.encode(jpeg),
@@ -414,7 +440,7 @@ fn show_screen_marks(app: AppHandle, w: State<Watch>, overlay_gen: State<Overlay
         return Err("Invalid desktop annotations".into());
     }
     let win = app.get_webview_window("screen-overlay").ok_or("Screen overlay unavailable")?;
-    let monitor = win.primary_monitor().map_err(|e| e.to_string())?.ok_or("No primary screen")?;
+    let monitor = orb_monitor(&app).ok_or("No screen found")?;
     // Fail closed: never show a fullscreen window unless clicks pass through it.
     win.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
     win.set_focusable(false).map_err(|e| e.to_string())?;
@@ -436,29 +462,138 @@ fn show_screen_marks(app: AppHandle, w: State<Watch>, overlay_gen: State<Overlay
 
 // --- windows ------------------------------------------------------------------
 
-/// Show the drawing board (top right of the primary display) without stealing focus.
+// Windows pop out of the orb (start small at the orb, grow and slide into place) and shrink
+// back into it when they're cleared. The orb itself stays put.
+static ANIM: Mutex<Option<std::collections::HashMap<String, u64>>> = Mutex::new(None);
+/// Start an animation for a window; any older one for the same window stops.
+fn anim_start(label: &str) -> u64 {
+    let mut g = ANIM.lock().unwrap_or_else(|e| e.into_inner());
+    let n = g.get_or_insert_with(Default::default).entry(label.to_string()).or_insert(0);
+    *n += 1;
+    *n
+}
+fn anim_current(label: &str) -> u64 {
+    let g = ANIM.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().and_then(|m| m.get(label).copied()).unwrap_or(0)
+}
+const ANIM_STEPS: u32 = 14;
+const ANIM_FRAME: Duration = Duration::from_millis(16);
+fn min_size_of(label: &str) -> LogicalSize<f64> {
+    if label == "board" { LogicalSize::new(480.0, 320.0) } else { LogicalSize::new(420.0, 280.0) }
+}
+/// A window's normal size (used when its current size is mid-animation).
+fn full_size(label: &str, win: &tauri::WebviewWindow) -> tauri::PhysicalSize<u32> {
+    let k = win.scale_factor().unwrap_or(1.0);
+    let (w, h) = match label { "board" => (860.0, 560.0), "board-2" => (MODEL_W, MODEL_H), _ => (DETAIL_W, DETAIL_H) };
+    tauri::PhysicalSize::new((w * k) as u32, (h * k) as u32)
+}
+fn lerp(a: i32, b: i32, t: f64) -> i32 {
+    a + ((b - a) as f64 * t).round() as i32
+}
+
+/// Show `win` at `to`, growing out of the orb.
+fn pop_from_orb(app: &AppHandle, win: &tauri::WebviewWindow, to: PhysicalPosition<i32>) -> Result<(), String> {
+    let (Some((ox, oy)), Ok(size)) = (orb_center(app), win.outer_size()) else {
+        let _ = win.set_position(to);
+        return show_pinned(win);
+    };
+    let label = win.label().to_string();
+    let g = anim_start(&label);
+    // Interrupting a shrink: the window is smaller than its real size right now.
+    let size = if shrinking(&label) { full_size(&label, win) } else { size };
+    set_shrinking(&label, false);
+    let small = tauri::PhysicalSize::new((size.width / 8).max(60), (size.height / 8).max(40));
+    let start = PhysicalPosition::new(ox - small.width as i32 / 2, oy - small.height as i32 / 2);
+    let _ = win.set_min_size(None::<tauri::Size>);
+    let _ = win.set_size(small);
+    let _ = win.set_position(start);
+    show_pinned(win)?;
+    if let Ok(mut m) = ANIM_TARGET.lock() {
+        m.get_or_insert_with(Default::default).insert(label.clone(), (to.x, to.y));
+    }
+    let w = win.clone();
+    std::thread::spawn(move || {
+        for i in 1..=ANIM_STEPS {
+            std::thread::sleep(ANIM_FRAME);
+            if anim_current(&label) != g { break; }
+            let t = i as f64 / ANIM_STEPS as f64;
+            let e = 1.0 - (1.0 - t).powi(3); // ease out
+            let _ = w.set_size(tauri::PhysicalSize::new(lerp(small.width as i32, size.width as i32, e) as u32, lerp(small.height as i32, size.height as i32, e) as u32));
+            let _ = w.set_position(PhysicalPosition::new(lerp(start.x, to.x, e), lerp(start.y, to.y, e)));
+        }
+        if anim_current(&label) == g {
+            let _ = w.set_size(size);
+            let _ = w.set_position(to);
+            if let Ok(mut m) = ANIM_TARGET.lock() {
+                if let Some(m) = m.as_mut() { m.remove(&label); }
+            }
+        }
+        let _ = w.set_min_size(Some(min_size_of(&label)));
+    });
+    Ok(())
+}
+
+/// Shrink `win` back into the orb, then hide it (its size and place are kept for next time).
+fn shrink_into_orb(app: &AppHandle, win: &tauri::WebviewWindow) {
+    let (Some((ox, oy)), Ok(size), Ok(pos)) = (orb_center(app), win.outer_size(), win.outer_position()) else {
+        let _ = win.hide();
+        return;
+    };
+    let label = win.label().to_string();
+    let g = anim_start(&label);
+    set_shrinking(&label, true);
+    let small = tauri::PhysicalSize::new((size.width / 8).max(60), (size.height / 8).max(40));
+    let end = PhysicalPosition::new(ox - small.width as i32 / 2, oy - small.height as i32 / 2);
+    let _ = win.set_min_size(None::<tauri::Size>);
+    let w = win.clone();
+    std::thread::spawn(move || {
+        for i in 1..=ANIM_STEPS {
+            std::thread::sleep(ANIM_FRAME);
+            if anim_current(&label) != g { break; }
+            let t = i as f64 / ANIM_STEPS as f64;
+            let e = t * t; // ease in
+            let _ = w.set_size(tauri::PhysicalSize::new(lerp(size.width as i32, small.width as i32, e) as u32, lerp(size.height as i32, small.height as i32, e) as u32));
+            let _ = w.set_position(PhysicalPosition::new(lerp(pos.x, end.x, e), lerp(pos.y, end.y, e)));
+        }
+        // Interrupted by a new pop-out: that animation owns the window now.
+        if anim_current(&label) == g {
+            let _ = w.hide();
+            let _ = w.set_size(size);
+            let _ = w.set_position(pos);
+            set_shrinking(&label, false);
+        }
+        let _ = w.set_min_size(Some(min_size_of(&label)));
+    });
+}
+
+/// Show the drawing board (top right of the screen the orb is on) without stealing focus.
 #[tauri::command]
 fn show_board(app: AppHandle) -> Result<(), String> {
     let board = app.get_webview_window("board").ok_or("board window missing")?;
-    if !board.is_visible().unwrap_or(false) {
-        if let Ok(Some(m)) = board.primary_monitor() {
-            let scale = m.scale_factor();
-            let size = board.outer_size().map_err(|e| e.to_string())?;
-            let x = m.position().x + m.size().width as i32 - size.width as i32 - (24.0 * scale) as i32;
-            let y = m.position().y + (110.0 * scale) as i32;
-            let _ = board.set_position(PhysicalPosition::new(x, y));
-        }
-        show_pinned(&board)?;
+    if !showing(&board) {
+        let size = if shrinking("board") { full_size("board", &board) } else { board.outer_size().map_err(|e| e.to_string())? };
+        let to = match orb_monitor(&app) {
+            Some(m) => {
+                let scale = m.scale_factor();
+                let x = m.position().x + m.size().width as i32 - size.width as i32 - (24.0 * scale) as i32;
+                let y = m.position().y + (110.0 * scale) as i32;
+                PhysicalPosition::new(x, y)
+            }
+            None => board.outer_position().unwrap_or(PhysicalPosition::new(0, 0)),
+        };
+        pop_from_orb(&app, &board, to)?;
     }
     Ok(())
 }
 
-/// Hide every explanation box.
+/// Hide every explanation box: they shrink back into the orb.
 #[tauri::command]
 fn hide_board(app: AppHandle) -> Result<(), String> {
     for label in ["board", "board-2", "board-3"] {
         if let Some(b) = app.get_webview_window(label) {
-            b.hide().map_err(|e| e.to_string())?;
+            if b.is_visible().unwrap_or(false) {
+                shrink_into_orb(&app, &b);
+            }
         }
     }
     Ok(())
@@ -504,20 +639,50 @@ fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
             .build()
             .map_err(|e| e.to_string())?,
     };
-    if !win.is_visible().unwrap_or(false) {
-        if !first.is_visible().unwrap_or(false) {
+    if !showing(&win) {
+        if !showing(&first) {
             show_board(app.clone())?;
         }
-        if let (Ok(p), Ok(s)) = (first.outer_position(), win.outer_size()) {
+        // The first window may still be growing out of the orb: place this one from where the
+        // first window is going, not where it is right now.
+        let first_to = first_target(&app, &first);
+        let s = if shrinking(&label) { Ok(full_size(&label, &win)) } else { win.outer_size() };
+        if let (Some(p), Ok(s)) = (first_to, s) {
             let k = first.scale_factor().unwrap_or(1.0);
             let gap = (16.0 * k) as i32;
+            let left = orb_monitor(&app).map(|m| m.position().x).unwrap_or(0);
             let y = if n == 2 { p.y } else { p.y + s.height as i32 + gap };
-            let _ = win.set_position(PhysicalPosition::new((p.x - s.width as i32 - gap).max(0), y));
+            pop_from_orb(&app, &win, PhysicalPosition::new((p.x - s.width as i32 - gap).max(left), y))?;
+        } else {
+            show_pinned(&win)?;
         }
-        show_pinned(&win)?;
     }
     Ok(label)
 }
+
+/// Where window 1 sits (or is heading, while it pops out of the orb).
+fn first_target(_app: &AppHandle, first: &tauri::WebviewWindow) -> Option<PhysicalPosition<i32>> {
+    let heading = ANIM_TARGET.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(first.label()).copied()));
+    heading.map(|(x, y)| PhysicalPosition::new(x, y)).or_else(|| first.outer_position().ok())
+}
+/// Windows currently shrinking into the orb: they count as closed (a new answer pops them out again).
+static SHRINKING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+fn shrinking(label: &str) -> bool {
+    SHRINKING.lock().map(|v| v.iter().any(|l| l == label)).unwrap_or(false)
+}
+fn set_shrinking(label: &str, on: bool) {
+    if let Ok(mut v) = SHRINKING.lock() {
+        v.retain(|l| l != label);
+        if on { v.push(label.to_string()); }
+    }
+}
+/// Shown and staying shown (not on its way into the orb).
+fn showing(win: &tauri::WebviewWindow) -> bool {
+    win.is_visible().unwrap_or(false) && !shrinking(win.label())
+}
+
+/// Where each window is heading while it grows out of the orb.
+static ANIM_TARGET: Mutex<Option<std::collections::HashMap<String, (i32, i32)>>> = Mutex::new(None);
 
 /// Quit for sure: ask Tauri to exit cleanly, and if anything
 /// (a model thread, a stuck window) holds the process up, end it after 1.5 s anyway.
