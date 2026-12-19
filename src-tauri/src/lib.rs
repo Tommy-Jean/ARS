@@ -446,7 +446,7 @@ fn show_board(app: AppHandle) -> Result<(), String> {
             let y = m.position().y + (110.0 * scale) as i32;
             let _ = board.set_position(PhysicalPosition::new(x, y));
         }
-        board.show().map_err(|e| e.to_string())?;
+        show_pinned(&board)?;
     }
     Ok(())
 }
@@ -512,7 +512,7 @@ fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
             let y = if n == 2 { p.y } else { p.y + s.height as i32 + gap };
             let _ = win.set_position(PhysicalPosition::new((p.x - s.width as i32 - gap).max(0), y));
         }
-        win.show().map_err(|e| e.to_string())?;
+        show_pinned(&win)?;
     }
     Ok(label)
 }
@@ -664,7 +664,31 @@ fn allow_microphone(app: &AppHandle) {
     });
 }
 
+/// On a Wayland desktop (Ubuntu's default) apps may not place their own windows or keep
+/// themselves above others: GNOME ignores both, so the orb wasn't pinned and every box
+/// opened dead centre, on top of each other. Running through XWayland (GDK's X11 backend)
+/// gives ARS back always-on-top and its window positions. Set `ARS_NATIVE_WAYLAND=1` to opt out.
+/// Must run before GTK starts. Screen capture still detects Wayland (WAYLAND_DISPLAY stays set).
+#[cfg(target_os = "linux")]
+fn prefer_x11_on_wayland() {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"));
+    let opted_out = std::env::var("ARS_NATIVE_WAYLAND").is_ok_and(|v| v == "1");
+    if wayland && !opted_out && std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some() {
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
+}
+
+/// Show a window and make sure it is (still) pinned above other apps.
+fn show_pinned(win: &tauri::WebviewWindow) -> Result<(), String> {
+    win.show().map_err(|e| e.to_string())?;
+    let _ = win.set_always_on_top(true);
+    Ok(())
+}
+
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    prefer_x11_on_wayland();
     tauri::Builder::default()
         .manage(Folders(secret::default_store("allowed-folders")))
         .manage(Keys {
@@ -697,6 +721,9 @@ pub fn run() {
         )
         .setup(|app| {
             place_bar(app.handle());
+            if let Some(bar) = app.get_webview_window("main") {
+                let _ = bar.set_always_on_top(true);
+            }
             #[cfg(target_os = "linux")]
             allow_microphone(app.handle());
             if let Err(e) = add_tray(app) {
