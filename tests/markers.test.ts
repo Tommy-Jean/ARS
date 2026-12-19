@@ -35,3 +35,25 @@ describe("named drawings and speech markers", () => {
     expect(describeDraw({ k: "text", p: [0, 0], t: "slope", c: "white", s: 20, id: "slope" })).toBe('text "slope" #slope');
   });
 });
+
+describe("pausing", () => {
+  it("holds the pointing while paused and carries on after", () => {
+    vi.useFakeTimers();
+    let now = 0;
+    let started: ((ms: number) => void) | null = null;
+    const voice: Voice = { say: (_t, onStart) => { started = onStart; }, stop: () => {} };
+    const c = new Choreographer(voice, () => {}, () => now);
+    const pts: string[] = [];
+    c.onPoint = (id) => pts.push(id);
+    c.say("Now look {end}here.");
+    started!(1000);
+    vi.advanceTimersByTime(300); now = 300;
+    c.pause();
+    vi.advanceTimersByTime(5000); now = 5300;
+    expect(pts).toEqual([]);
+    c.resume();
+    vi.advanceTimersByTime(1000);
+    expect(pts).toEqual(["end"]);
+    vi.useRealTimers();
+  });
+});

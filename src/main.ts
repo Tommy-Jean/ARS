@@ -333,6 +333,7 @@ function heard(text: string): void {
   if (intent === "pause") {
     if (!speaker.speaking && !inflight) return;
     speaker.pause();
+    choreo?.pause();
     mic.strict = false;
     setOrb("listening");
     show("Paused.", "say “go” when you're ready");
@@ -341,6 +342,7 @@ function heard(text: string): void {
   if (intent === "resume") {
     if (!speaker.paused) return;
     speaker.resume();
+    choreo?.resume();
     mic.strict = true;
     setOrb("speaking");
     statusEl.textContent = "explaining";
@@ -941,6 +943,7 @@ if (inApp()) {
     // ARS is explaining and the mic is open: pause it and hear the question ("go" carries on).
     if (conversationOn() && (speaker.speaking || inflight) && !speaker.paused) {
       speaker.pause();
+      choreo?.pause();
       beginConversation();
       mic.strict = false;
       setOrb("listening");

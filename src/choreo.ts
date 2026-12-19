@@ -16,7 +16,8 @@ export class Choreographer {
   private pendingScenes: SceneCmd[] = [];
   private stopped = false;
   private finished = false;
-  private pointTimers: number[] = [];
+  private pointTimers: { t: number; at: number; id: string }[] = [];
+  private pausedPoints: { left: number; id: string }[] | null = null;
   /** A SAY marker's moment came: point at the drawing with this id. */
   onPoint: (id: string) => void = () => {};
 
@@ -44,10 +45,7 @@ export class Choreographer {
         seg.startedAt = this.now();
         seg.ms = ms;
         // "{fan}" in the sentence: circle the fan as the voice gets there.
-        for (const m of marks) {
-          const t = setTimeout(() => { if (!this.stopped) this.onPoint(m.id); }, Math.max(0, m.at * ms * 0.92));
-          this.pointTimers.push(t as unknown as number);
-        }
+        for (const m of marks) this.schedulePoint(m.id, Math.max(0, m.at * ms * 0.92));
         this.live = seg;
         this.onSentence(text);
         if (seg.draws.length) this.onBatch(seg.draws.splice(0), ms);
@@ -61,6 +59,31 @@ export class Choreographer {
         }
       },
     );
+  }
+
+  private schedulePoint(id: string, delay: number): void {
+    const at = this.now() + delay;
+    const t = setTimeout(() => {
+      this.pointTimers = this.pointTimers.filter((p) => p.t !== (t as unknown as number));
+      if (!this.stopped) this.onPoint(id);
+    }, delay) as unknown as number;
+    this.pointTimers.push({ t, at, id });
+  }
+
+  /** "Wait": hold the pointing too (the voice is paused by the speaker). */
+  pause(): void {
+    if (this.pausedPoints) return;
+    const now = this.now();
+    this.pausedPoints = this.pointTimers.map((p) => ({ left: Math.max(0, p.at - now), id: p.id }));
+    for (const p of this.pointTimers) clearTimeout(p.t);
+    this.pointTimers = [];
+  }
+
+  /** "Go": the pointing carries on where it was. */
+  resume(): void {
+    const held = this.pausedPoints;
+    this.pausedPoints = null;
+    for (const p of held ?? []) this.schedulePoint(p.id, p.left);
   }
 
   draw(cmd: DrawCmd): void {
@@ -96,8 +119,9 @@ export class Choreographer {
 
   stop(): void {
     this.stopped = true;
-    for (const t of this.pointTimers) clearTimeout(t);
+    for (const p of this.pointTimers) clearTimeout(p.t);
     this.pointTimers = [];
+    this.pausedPoints = null;
     this.segs = [];
     this.live = null;
     this.voice.stop();
