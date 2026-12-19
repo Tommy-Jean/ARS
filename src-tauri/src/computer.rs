@@ -155,7 +155,8 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("ars-computer-{name}-{}", std::process::id()));
+        // Not the system temp folder: on Windows that's inside AppData, which ARS refuses on purpose.
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("ars-computer-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::canonicalize(d).unwrap()
