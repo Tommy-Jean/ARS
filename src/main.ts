@@ -181,8 +181,10 @@ function setWatching(on: boolean): void {
   eyeBtn.setAttribute("aria-pressed", String(on));
   eyeBtn.title = on ? "Watching your screen. Click to stop." : "Watch my screen";
 }
+/** Tommy turned the eye off: stay off until he turns it back on (talking doesn't restart it). */
+let eyeOff = false;
 async function ensureWatching(): Promise<void> {
-  if (watching) return;
+  if (watching || eyeOff) return;
   try {
     await startWatch();
     setWatching(true);
@@ -538,9 +540,13 @@ askForm.addEventListener("submit", (e) => {
 });
 eyeBtn.addEventListener("click", async () => {
   if (watching) {
+    eyeOff = true;
     await stopWatch().catch(() => {});
     setWatching(false);
-  } else await ensureWatching();
+  } else {
+    eyeOff = false;
+    await ensureWatching();
+  }
 });
 deeperBtn.addEventListener("click", goDeeper);
 $("new-topic").addEventListener("click", () => {

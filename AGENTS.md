@@ -174,5 +174,9 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
 - Next planned (2026-12-18): measure real speed on Tommy's PC with the timer, then grow the parts library from the
   topics he actually asks about. Optional later: GPT-Image-2.5 Flare as a "show me a real picture" extra (window 3),
   never the main visual (~12-15 s, flat image, no streaming).
+- **Wayland (Ubuntu's default, no Xorg session on newer Ubuntu):** every capture goes through the system screenshot
+  portal (flash, sound, saved file). So on Wayland `start_watch` runs no 1 fps loop; `ask_stream` takes ONE frame when
+  the question needs the screen (2026-12-18, Tommy saw ARS "spamming screenshots"). Turning the eye off now sticks:
+  asking a question no longer switches watching back on until Tommy clicks the eye again.
 - Browser opening, the folder pickers and the key stores are only compile-checked by CI on each system; Tommy tests them by hand.
 - The Linux self-test is non-blocking until it's proven on CI (no sound card or desktop keyring there).

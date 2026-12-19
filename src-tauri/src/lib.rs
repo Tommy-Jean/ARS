@@ -123,13 +123,32 @@ impl Watch {
     }
 }
 
-/// Start watching the primary display: one frame per second into a small in-memory buffer.
+/// On a Wayland desktop (Ubuntu's default) every capture goes through the system screenshot
+/// tool: a flash, a sound and a saved file each time. So there ARS doesn't film the screen
+/// once a second; it takes ONE picture when a question actually needs the screen.
+fn on_demand_capture() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Start watching the primary display: one frame per second into a small in-memory buffer
+/// (on Wayland: no loop, a single frame is taken when a question needs it, see ask_stream).
 #[tauri::command]
 fn start_watch(app: AppHandle, w: State<Watch>) -> Result<(), String> {
     if w.on.swap(true, Ordering::SeqCst) {
         return Ok(()); // already watching
     }
     w.ring.lock().map_err(|_| "watch buffer unavailable")?.clear();
+    if on_demand_capture() {
+        return Ok(());
+    }
     let (on, ring, epoch) = (w.on.clone(), w.ring.clone(), w.epoch);
     std::thread::spawn(move || {
         let mut failures = 0;
@@ -291,6 +310,7 @@ enum AskEvent {
 /// through the webview.
 #[tauri::command]
 async fn ask_stream(
+    app: AppHandle,
     keys: State<'_, Keys>,
     w: State<'_, Watch>,
     gen: State<'_, AskGen>,
@@ -308,6 +328,20 @@ async fn ask_stream(
     w.annotation_allowed.store(false, Ordering::SeqCst);
     let mut picked = Vec::new();
     if frames && w.on.load(Ordering::SeqCst) {
+        if on_demand_capture() {
+            // One picture, now, for this question only.
+            let hide = own_window_rects(&app);
+            if let Ok(Ok(jpeg)) = tauri::async_runtime::spawn_blocking(move || grab_jpeg(FRAME_EDGE, FRAME_QUALITY, &hide)).await {
+                let frame = watch::Frame {
+                    at_ms: w.now_ms(),
+                    jpeg_b64: base64::engine::general_purpose::STANDARD.encode(jpeg),
+                };
+                if let Ok(mut r) = w.ring.lock() {
+                    r.clear();
+                    r.push(frame);
+                }
+            }
+        }
         picked = w.ring.lock().map_err(|_| "watch buffer unavailable")?.select(w.now_ms());
         w.annotation_allowed.store(!picked.is_empty(), Ordering::SeqCst);
     }
