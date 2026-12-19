@@ -834,6 +834,16 @@ fn selftest_mode() -> bool {
     std::env::var("ARS_SELFTEST").is_ok_and(|v| v == "1")
 }
 
+/// Self-test only: print a progress line right away (so a CI timeout shows where it stopped).
+#[tauri::command]
+fn selftest_note(line: String) {
+    if selftest_mode() {
+        use std::io::Write;
+        println!("[selftest] {line}");
+        let _ = std::io::stdout().flush();
+    }
+}
+
 /// Self-test only: seconds to keep the windows up before quitting (ARS_SELFTEST_HOLD).
 #[tauri::command]
 fn selftest_hold() -> String {
@@ -1045,6 +1055,7 @@ pub fn run() {
             selftest_report,
             selftest_windows,
             selftest_hold,
+            selftest_note,
             tts_available,
             tts_warm,
             tts_run

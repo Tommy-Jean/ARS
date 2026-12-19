@@ -1183,6 +1183,7 @@ async function selfTest(): Promise<void> {
   // The voice must load; the ears get 60 s (on Linux they keep loading for minutes, see mic.ts).
   const waited = () => performance.now() - t0;
   while ((!voiceReady || (!earsReady && waited() < 60_000)) && waited() < 150_000) await new Promise((r) => setTimeout(r, 1000));
+  void invoke("selftest_note", { line: `settled after ${(waited() / 1000).toFixed(1)} s` }).catch(() => {});
   lines.push(`settled after ${((performance.now() - t0) / 1000).toFixed(1)} s: voice ${speaker.state}, ears ${mic.recognizerReady ? "ready" : "not ready"}`);
   lines.push(...speaker.log, ...mic.log);
   lines.push(await voiceCheck());
@@ -1199,6 +1200,7 @@ async function selfTest(): Promise<void> {
     });
     lines.push(`voice queue: ${complete}/2 completed, ${silent} caption-only`);
   } else lines.push("voice queue: unavailable");
+  void invoke("selftest_note", { line: "voice checks done" }).catch(() => {});
   lines.push(...(await lessonTest(invoke)));
   // ARS_SELFTEST_HOLD=<seconds>: keep the windows up a moment (to inspect them from outside).
   const hold = Number(await invoke<string>("selftest_hold").catch(() => "0")) || 0;
@@ -1238,7 +1240,9 @@ async function lessonTest(invoke: <T>(cmd: string, args?: Record<string, unknown
     "SAY So: suck, squeeze, bang, blow.",
   ];
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const note = (line: string) => invoke("selftest_note", { line }).catch(() => {});
   try {
+    await note("lesson 1: asking");
     keysSaved.anthropic = true; // memory only: the scripted lesson never calls the API
     streamFn = async (_body, _frames, on) => {
       for (const l of LESSON) { on({ t: "text", s: l + "\n" }); await sleep(40); }
@@ -1247,17 +1251,21 @@ async function lessonTest(invoke: <T>(cmd: string, args?: Record<string, unknown
     };
     const t0 = performance.now();
     await ask("self-test: how does a jet engine work");
+    await note("lesson 1: stream done, waiting for the voice");
     for (let i = 0; i < 120 && (speaker.speaking || inflight); i++) await sleep(500);
     await sleep(1500);
     out.push(`lesson: done in ${((performance.now() - t0) / 1000).toFixed(1)} s · windows ${router.slots().map((s) => `${s.box}:"${s.title}"`).join(", ")}`);
     out.push(`lesson: named drawings ${([1, 2, 3] as Box[]).map((b) => `${b}=[${[...boardIds[b]].join(",")}]`).join(" ")} · said ${lastSays.length} lines`);
     out.push(`lesson: saved sessions ${sessions.all().length}, last "${sessions.all().at(-1)?.title}" with ${sessions.all().at(-1)?.boards.map((b) => `${b.box}:${b.cmds.length}`).join(" ")}`);
+    await note("lesson 1: listing windows");
     out.push(await invoke<string>("selftest_windows"));
     const t1 = performance.now();
+    await note("replay: starting");
     replay();
     for (let i = 0; i < 60 && speaker.speaking; i++) await sleep(250);
     out.push(`lesson: "say that again" replayed ${lastSays.length <= 5 ? lastSays.length : 3} lines in ${((performance.now() - t1) / 1000).toFixed(1)} s (${speaker.captionsOnly ? "captions" : "voice"})`);
     // "Clear it": every window shrinks into the orb and hides; a new topic brings box 1 back alone.
+    await note("clear it: starting");
     clearBoards();
     await sleep(1200);
     out.push("after clear it:\n" + (await invoke<string>("selftest_windows")));
@@ -1266,9 +1274,11 @@ async function lessonTest(invoke: <T>(cmd: string, args?: Record<string, unknown
       on({ t: "done" });
     };
     await ask("self-test: what is a derivative");
+    await note("lesson 2: stream done");
     for (let i = 0; i < 60 && (speaker.speaking || inflight); i++) await sleep(500);
     await sleep(1200);
     out.push("new topic after clear:\n" + (await invoke<string>("selftest_windows")));
+    await note("material: starting");
     // Study material: the same reader as dropping a PDF on the orb.
     try {
       const { SAMPLE_PDF } = await import("./selftest-pdf");
