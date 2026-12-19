@@ -792,6 +792,11 @@ async function talk(): Promise<void> {
     mic.endQuestion();
     return;
   }
+  if (!earsReady && !mic.recognizerReady) {
+    show("My ears are still loading.", `${earsPct ? `${earsPct}% · ` : ""}on Ubuntu that takes a few minutes after each start · right-click to type meanwhile`);
+    hideSoon(5000);
+    return;
+  }
   cancel();
   endConversation();
   dropApprovals();
@@ -1175,7 +1180,9 @@ async function selfTest(): Promise<void> {
   } catch (e) {
     lines.push(`fetch model file failed: ${(e as Error).message}`);
   }
-  while ((!voiceReady || !earsReady) && performance.now() - t0 < 150_000) await new Promise((r) => setTimeout(r, 1000));
+  // The voice must load; the ears get 60 s (on Linux they keep loading for minutes, see mic.ts).
+  const waited = () => performance.now() - t0;
+  while ((!voiceReady || (!earsReady && waited() < 60_000)) && waited() < 150_000) await new Promise((r) => setTimeout(r, 1000));
   lines.push(`settled after ${((performance.now() - t0) / 1000).toFixed(1)} s: voice ${speaker.state}, ears ${mic.recognizerReady ? "ready" : "not ready"}`);
   lines.push(...speaker.log, ...mic.log);
   lines.push(await voiceCheck());
@@ -1195,7 +1202,12 @@ async function selfTest(): Promise<void> {
   lines.push(...(await lessonTest(invoke)));
   // ARS_SELFTEST_HOLD=<seconds>: keep the windows up a moment (to inspect them from outside).
   const hold = Number(await invoke<string>("selftest_hold").catch(() => "0")) || 0;
-  if (hold > 0) await new Promise((r) => setTimeout(r, Math.min(hold, 600) * 1000));
+  if (hold > 0) {
+    // Keep circling the last lesson's plot, so it can be seen from outside.
+    const pointer = window.setInterval(() => pointAtDrawing("slope"), 2000);
+    await new Promise((r) => setTimeout(r, Math.min(hold, 600) * 1000));
+    clearInterval(pointer);
+  }
   lines.push("quitting by pressing ✕ on the orb…");
   await invoke("selftest_report", { text: lines.join("\n") });
   $("close").click();
@@ -1315,14 +1327,28 @@ function loadingNote(): void {
   show("Warming up…", parts.join(" · ") + " · you can type meanwhile (right-click)");
 }
 function readyCheck(): void {
-  if (voiceReady && earsReady && orb.mode === "loading") {
-    setOrb("idle");
-    if (keyFor(settings.fastModel)) {
-      show(settings.wake ? "Ready. Click me, or say “Hey ARS”." : "Ready. Click me to talk.");
+  if (!voiceReady || orb.mode !== "loading") {
+    // The ears finished after ARS was already usable (Linux): say so once.
+    if (earsReady && earsLate && mic.recognizerReady && keyFor(settings.fastModel) && !inflight && !speaker.speaking && !listening) {
+      earsLate = false;
+      show(settings.wake ? "I can hear you now. Click me, or say “Hey ARS”." : "I can hear you now. Click me to talk.");
       hideSoon(4000);
     }
+    return;
+  }
+  setOrb("idle");
+  if (!keyFor(settings.fastModel)) return;
+  if (earsReady) {
+    show(settings.wake ? "Ready. Click me, or say “Hey ARS”." : "Ready. Click me to talk.");
+    hideSoon(4000);
+  } else {
+    // Usable now by typing; the ears keep loading in the background (minutes on Linux).
+    earsLate = true;
+    show("Ready to type: right-click me.", "my ears are still loading (on Ubuntu that takes a few minutes after each start)");
+    hideSoon(8000);
   }
 }
+let earsLate = false;
 speaker.onState = (s, detail) => {
   if (s === "loading") {
     voicePct = Number.parseInt(detail ?? "0", 10) || voicePct;
@@ -1341,7 +1367,7 @@ mic.onAsrProgress = (pct) => {
 mic.onAsrState = (ok, detail) => {
   earsReady = true;
   if (!ok) {
-    show(`Local speech recognition couldn't start (${detail}). “Hey ARS” is off; clicking the orb uses Windows' recognizer if it can, or right-click to type.`, "", true);
+    show(`Local speech recognition couldn't start (${detail}). “Hey ARS” is off; right-click the orb to type.`, "", true);
     mic.wakeEnabled = false;
   }
   readyCheck();

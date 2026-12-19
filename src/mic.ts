@@ -68,7 +68,10 @@ export class Mic {
       this.waiting.clear();
       this.onAsrState(false, detail);
     };
-    const giveUp = window.setTimeout(() => failed("it didn't load within 90 s"), 90_000);
+    // Windows (WebView2) sets the recognizer up in seconds. Linux (WebKitGTK) compiles it far more
+    // slowly: 1 to 4 minutes after each start, depending on the CPU. Don't give up on it there.
+    const limitS = /Windows/i.test(navigator.userAgent) ? 90 : 600;
+    const giveUp = window.setTimeout(() => failed(`it didn't load within ${limitS} s`), limitS * 1000);
     try {
       this.asr = new Worker(new URL("./asr.worker.ts", import.meta.url), { type: "module" });
     } catch (e) {
