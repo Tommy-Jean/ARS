@@ -665,8 +665,11 @@ fn set_bar_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
 
 /// Show explanation box `n`. Box 1 is the quick explanation (top right). Box 2 holds the
 /// detailed 3D model, box 3 a close-up: created on first use, to the left of box 1.
+/// Async on purpose: it can create a window, and creating a window inside a synchronous
+/// command deadlocks on Windows (the command holds the main thread that WebView2 needs).
+/// That froze ARS the first time window 2 or 3 opened.
 #[tauri::command]
-fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
+async fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
     if n <= 1 {
         show_board(app)?;
         return Ok("board".into());
