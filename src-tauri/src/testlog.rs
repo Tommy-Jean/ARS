@@ -26,6 +26,11 @@ const IMAGE_CAP: usize = 6 * 1024 * 1024;
 const KEEP_RUNS: usize = 40;
 #[cfg(target_os = "linux")]
 const CRASH_DIR: &str = "/var/crash";
+/// Process list (memory use of ARS and its webview processes).
+#[cfg(target_os = "linux")]
+const PROC_DIR: &str = "/proc";
+/// The last line of a run that ended properly.
+const QUIT_LINE: &str = "=== ARS quit ===";
 
 struct State {
     dir: Option<PathBuf>,
@@ -90,8 +95,102 @@ pub fn start(name: &str, tz_min: i64) -> Result<String, String> {
     for l in early {
         append(&dir, &l);
     }
+    check_previous_run(&root, &dir);
     trash_old_runs(&root);
+    start_watchdog();
     Ok(dir.to_string_lossy().into_owned())
+}
+
+/// Did the run before this one end properly? If its log doesn't end with the quit line, ARS
+/// crashed, froze and was killed, or the computer went off: say so at the top of this run.
+fn check_previous_run(root: &Path, this: &Path) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let mut runs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir() && p != this).collect();
+    runs.sort();
+    let Some(prev) = runs.last() else { return };
+    let text = std::fs::read_to_string(prev.join("log.txt")).unwrap_or_default();
+    let name = prev.file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
+    if !text.is_empty() && !text.trim_end().ends_with(QUIT_LINE) {
+        let last = text.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with("      |")).unwrap_or("").chars().take(300).collect::<String>();
+        note("previous", &format!("the last run ({name}) did NOT quit normally (crash, freeze then killed, or closed another way). Its last line: {last}"));
+    }
+}
+
+/// ARS is quitting normally: the last line of the run.
+pub fn quitting(how: &str) {
+    note("quit", how);
+    write(QUIT_LINE);
+}
+
+// --- watchdog: memory use every 30 s, and a warning when the orb window stops answering -----------
+
+static BEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The orb window says it's alive (every few seconds).
+pub fn heartbeat() {
+    BEAT.store(now_ms() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn start_watchdog() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+    heartbeat();
+    std::thread::spawn(|| {
+        let mut tick = 0u64;
+        let mut frozen = false;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            tick += 1;
+            let silent = (now_ms() as u64).saturating_sub(BEAT.load(std::sync::atomic::Ordering::Relaxed));
+            if silent > 15_000 && !frozen {
+                frozen = true;
+                note("FROZEN", &format!("the orb window hasn't answered for {} s (frozen or very busy) · {}", silent / 1000, memory_line()));
+            } else if silent <= 15_000 && frozen {
+                frozen = false;
+                note("unfrozen", "the orb window answers again");
+            }
+            if tick % 6 == 0 { note("memory", &memory_line()); }
+        }
+    });
+}
+
+/// "ars 210 MB · web 1:620 MB (orb?) …": resident memory of ARS and each of its webview processes.
+#[cfg(target_os = "linux")]
+pub fn memory_line() -> String {
+    fn status(pid: &str) -> Option<(String, u64, u32)> {
+        let text = std::fs::read_to_string(format!("{PROC_DIR}/{pid}/status")).ok()?;
+        let field = |k: &str| text.lines().find(|l| l.starts_with(k)).map(|l| l[k.len()..].trim().to_string());
+        let name = field("Name:")?;
+        let rss_kb = field("VmRSS:").and_then(|v| v.split_whitespace().next().and_then(|n| n.parse().ok())).unwrap_or(0);
+        let ppid = field("PPid:").and_then(|v| v.parse().ok()).unwrap_or(0);
+        Some((name, rss_kb, ppid))
+    }
+    // Our own process id, from /proc/self (process APIs are off limits outside browser.rs).
+    let me: u32 = std::fs::read_to_string(format!("{PROC_DIR}/self/status")).ok()
+        .and_then(|t| t.lines().find(|l| l.starts_with("Pid:")).and_then(|l| l[4..].trim().parse().ok()))
+        .unwrap_or(0);
+    let mut out = match status(&me.to_string()) { Some((_, kb, _)) => format!("ARS {} MB", kb / 1024), None => "ARS ?".into() };
+    let mut total = 0;
+    if let Ok(rd) = std::fs::read_dir(PROC_DIR) {
+        let mut kids: Vec<(String, u64)> = Vec::new();
+        for e in rd.filter_map(|e| e.ok()) {
+            let pid = e.file_name().to_string_lossy().into_owned();
+            if !pid.chars().all(|c| c.is_ascii_digit()) { continue; }
+            if let Some((name, kb, ppid)) = status(&pid) {
+                if ppid == me { kids.push((format!("{name}#{pid}"), kb)); total += kb; }
+            }
+        }
+        kids.sort_by(|a, b| b.1.cmp(&a.1));
+        for (n, kb) in kids.iter().take(8) { out.push_str(&format!(" · {n} {} MB", kb / 1024)); }
+    }
+    let avail = std::fs::read_to_string(format!("{PROC_DIR}/meminfo")).ok()
+        .and_then(|t| t.lines().find(|l| l.starts_with("MemAvailable:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|n| n.parse::<u64>().ok()));
+    out.push_str(&format!(" · webview processes total {} MB", total / 1024));
+    if let Some(a) = avail { out.push_str(&format!(" · computer has {} MB free", a / 1024)); }
+    out
+}
+#[cfg(not(target_os = "linux"))]
+pub fn memory_line() -> String {
+    "memory: not measured on this system".into()
 }
 
 /// Add text to this run's log (already formatted by the caller; Rust adds nothing).

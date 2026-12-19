@@ -61,8 +61,14 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
   let inModel = false;
   const handle = (lines: string[]) => {
     for (const line of lines) {
-      const cmd = parseLine(line);
-      a.onLine?.(line, !!cmd, Math.round(now() - t0));
+      let cmd = parseLine(line);
+      // Plain sentences without a command (the model slipped out of the format): speak them
+      // instead of failing the whole answer ("The model didn't send an explanation").
+      if (!cmd && /^\s*[\p{L}"'(]/u.test(line) && !/^\s*[A-Z]{3,}\b/.test(line) && line.trim().length > 2) {
+        cmd = parseLine("SAY " + line.trim());
+        a.onLine?.(line, false, Math.round(now() - t0));
+        a.onLine?.("(plain text, spoken as a SAY)", true, Math.round(now() - t0));
+      } else a.onLine?.(line, !!cmd, Math.round(now() - t0));
       if (!cmd) {
         res.visual.rejectedLines++;
         if (/^\s*DRAW\b/i.test(line)) res.visual.rejectedDraws++;

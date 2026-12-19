@@ -78,8 +78,14 @@ describe("runAnswer", () => {
   });
 
   it("errors when the model sends nothing usable", async () => {
-    await expect(runAnswer({ body: {}, frames: false, stream: fakeStream(["Sorry, I can't."]), onCmd: () => {} }))
+    await expect(runAnswer({ body: {}, frames: false, stream: fakeStream(["```\n---\n"]), onCmd: () => {} }))
       .rejects.toThrow("The model didn't send an explanation.");
+  });
+
+  it("speaks plain sentences the model sent outside the format (Tommy's test, 2026-12-19)", async () => {
+    const cmds: Cmd[] = [];
+    await runAnswer({ body: {}, frames: false, stream: fakeStream(["Yeah, Tommy, I repeated myself.\n"]), onCmd: (c) => cmds.push(c) });
+    expect(cmds).toEqual([{ k: "say", t: "Yeah, Tommy, I repeated myself." }]);
   });
 
   it("keeps what was already drawn when the stream fails part way", async () => {

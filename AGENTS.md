@@ -169,6 +169,11 @@ the model sent (`model +1.23s …`, rejected lines marked), what went to which w
 ms, WebGL renderer), errors with stacks from every window, and crashes. After each answer every open window saves a
 picture (`NNN-qNN-window-N.png`). When a window's web process dies (Linux), Rust logs it, reloads the window and copies the
 system's crash report (`crash-*.txt`, from /var/crash). Ask Tommy to connect the newest run's folder (or its zip) in chat.
+Also (added after the second test): a `check` line after each answer (sentences, drawings, named drawings, {markers},
+screen marks, and PROBLEMS in plain words: no drawing, nothing named, nothing pointed at, quiz with nothing on screen),
+`memory` every 30 s (resident memory of ARS and each webview process, and free memory), `FROZEN` when the orb window
+stops its 3-second heartbeat, Rust panics, `=== ARS quit ===` at a normal quit, and at the next start a `previous` line
+when the last run did NOT end that way. Plain prose from the model is now spoken as SAY instead of failing the answer.
 
 ## Open items / ideas
 

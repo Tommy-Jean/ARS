@@ -396,6 +396,12 @@ fn log_write(text: String) {
     testlog::write(&text);
 }
 
+/// The orb window is alive (sent every few seconds; the watchdog logs when it stops).
+#[tauri::command]
+fn log_heartbeat() {
+    testlog::heartbeat();
+}
+
 /// A picture of a window, as a PNG in base64. Returns the file name inside the run's folder.
 #[tauri::command]
 fn log_image(label: String, png: String) -> Result<String, String> {
@@ -418,7 +424,7 @@ fn watch_crashes(win: &tauri::WebviewWindow) {
     let _ = win.with_webview(move |wv| {
         let view = wv.inner();
         view.connect_web_process_terminated(move |view, reason| {
-            testlog::note("crash", &format!("window \"{label}\": its web content process ended ({reason:?}); reloading the window"));
+            testlog::note("crash", &format!("window \"{label}\": its web content process ended ({reason:?}); reloading the window · {}", testlog::memory_line()));
             let _ = app.emit("ars:window-crashed", label.clone());
             view.reload();
             // The system's crash report appears a little later.
@@ -834,6 +840,7 @@ static ANIM_TARGET: Mutex<Option<std::collections::HashMap<String, (i32, i32)>>>
 /// Quit for sure: ask Tauri to exit cleanly, and if anything
 /// (a model thread, a stuck window) holds the process up, end it after 1.5 s anyway.
 fn quit(app: &AppHandle) {
+    testlog::quitting("ARS quit normally");
     // Schedule the emergency exit BEFORE any call that might wait on a stuck window.
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_millis(1500));
@@ -1047,6 +1054,12 @@ fn show_pinned(win: &tauri::WebviewWindow) -> Result<(), String> {
 }
 
 pub fn run() {
+    // A Rust panic goes to the test log too (with where it happened).
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        testlog::note("PANIC", &format!("{info}"));
+        default_hook(info);
+    }));
     #[cfg(target_os = "linux")]
     prefer_x11_on_wayland();
     tauri::Builder::default()
@@ -1154,6 +1167,7 @@ pub fn run() {
             tts_run,
             log_start,
             log_write,
+            log_heartbeat,
             log_image,
             open_logs
         ])

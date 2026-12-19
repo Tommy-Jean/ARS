@@ -1,6 +1,7 @@
 // Guard: ARS reads files only in the folders Tommy shares in Settings (read-only, folders.rs),
 // Test logs (Tommy, 2026-12-19: "record logs of each attempt"): testlog.rs writes only inside
-// <home>/ARS-logs, with file names it makes itself, and reads only that folder and /var/crash.
+// <home>/ARS-logs, with file names it makes itself, and reads only that folder, /var/crash and /proc
+// (memory use of ARS's own processes).
 // unless he switches on "Computer freedom" (Tommy's list, 2026-12-18): then computer.rs may read
 // his own folders and create NEW files there, and change or delete (to the Trash) only after he
 // clicks Allow. Nothing else writes. It starts no programs except the default browser (browser.rs).
@@ -77,7 +78,7 @@ for (const f of rust) {
   if (!/join\("ARS-logs"\)/.test(t)) problems.push("testlog.rs must keep its logs in <home>/ARS-logs");
   if (!/fn safe_name\(/.test(t) || (t.match(/safe_name\(/g) ?? []).length < 4) problems.push("testlog.rs must build every file name with safe_name()");
   const paths = [...t.matchAll(/"(\/[^"]*)"/g)].map((m) => m[1]);
-  for (const pth of paths) if (pth !== "/var/crash") problems.push(`testlog.rs names the path ${pth} (only /var/crash)`);
+  for (const pth of paths) if (pth !== "/var/crash" && pth !== "/proc") problems.push(`testlog.rs names the path ${pth} (only /var/crash and /proc)`);
   if (/fs::remove|remove_dir|remove_file/.test(t)) problems.push("testlog.rs must never delete (old runs go to the Trash)");
   const lib = read("src-tauri/src/lib.rs");
   if (!/fn open_logs\(\)/.test(lib)) problems.push("lib.rs open_logs must take no arguments (the folder comes from Rust)");

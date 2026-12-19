@@ -223,6 +223,24 @@ if (inApp()) {
     hideSoon(8000);
   });
 }
+/** For the test log: did this answer draw, name its drawings and point at them? Says plainly what's missing. */
+function visualCheck(tag: string, question: string, raw: string, screen: boolean): void {
+  const lines = raw.split("\n");
+  const says = lines.filter((l) => /^\s*SAY\b/i.test(l));
+  const draws = lines.filter((l) => /^\s*DRAW\b/i.test(l) && !/"k"\s*:\s*"screen"/.test(l));
+  const marks = lines.filter((l) => /^\s*DRAW\b/i.test(l) && /"k"\s*:\s*"screen"/.test(l));
+  const named = draws.filter((l) => /"id"\s*:/.test(l)).length;
+  const markers = says.reduce((n, l) => n + (l.match(/\{[\w-]+\}/g)?.length ?? 0), 0);
+  const problems: string[] = [];
+  const control = /^\s*(stop|wait|go|clear|say that again|repeat)/i.test(question);
+  if (says.length >= 3 && !draws.length && !control) problems.push("NO DRAWING: it explained with voice only");
+  if (draws.length && !named) problems.push("drawings have no names (\"id\"), so nothing can be circled");
+  if (says.length >= 2 && !markers) problems.push("no {markers} in what it said, so it circled nothing");
+  if (screen && !marks.length) problems.push("a screenshot went with the question but it marked nothing on the screen");
+  if (/\b(quiz|test) me\b|\bquiz\b/i.test(question) && !draws.length) problems.push("QUIZ without anything on screen (no question card, no choices to click)");
+  tlog("check", `${tag}: ${says.length} sentences, ${draws.length} drawings (${named} named), ${markers} pointing markers, ${marks.length} screen marks${problems.length ? " · PROBLEMS: " + problems.join("; ") : " · ok"}`);
+}
+
 /** Every open window saves a picture of itself into the test log (end of an answer). */
 function snapshotBoards(tag: string): void {
   if (!inApp() || !testLogsOn()) return;
@@ -876,6 +894,7 @@ async function ask(question: string, deep = false): Promise<void> {
     diagnosticResult = { answers, model: request0.model, effort: deep ? "deep" : "fast, no thinking" };
     publishDiagnostics();
     tlog("answer", `${qTag} complete`, timeline());
+    visualCheck(qTag, question, answers.map((a) => a.raw).join(""), useScreen);
     setDeeper(true);
     if (!speaker.speaking) {
       voiceEnded();
@@ -1547,6 +1566,10 @@ mic.onDebug = (m) => tlog("mic", m);
 
 void (async () => {
   logPath = await startTestLog();
+  // The watchdog in Rust logs it if these stop (the orb window froze).
+  if (inApp()) window.setInterval(() => { void import("@tauri-apps/api/core").then(({ invoke }) => invoke("log_heartbeat")).catch(() => {}); }, 3000);
+  // Windows left open by an orb window that crashed and reloaded: this orb doesn't know them, so close them.
+  void hideBoard().catch(() => {});
   tlog("start", `ARS started · ${navigator.userAgent} · screen ${screen.width}x${screen.height} @${window.devicePixelRatio}x · model ${settings.fastModel} (deep ${settings.deepModel}) · voice ${settings.voiceEngine}/${settings.voice} · wake ${settings.wake ? "on" : "off"} · conversation ${settings.conversation !== false ? "on" : "off"} · computer freedom ${settings.freedom ? "on" : "off"}`);
   setOrb("loading");
   speaker.load();
