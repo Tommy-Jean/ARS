@@ -21,7 +21,8 @@ import { answerDiagnostics, runAnswer, type Answer } from "./session";
 import { DEFAULT_PERSONA, loadSettings, discardLegacyKey, MODEL_ID, saveSettings } from "./settings";
 import { wantsScreen } from "./screen-context";
 import { Speaker } from "./speaker";
-import { intentOf, isEcho } from "./intents";
+import { intentOf, isEcho, normalize } from "./intents";
+const normalizeWords = (t: string) => normalize(t).split(" ").filter(Boolean).length;
 import { loadMaterial, materialContext, pagesText, type Material } from "./material";
 import { ENGINES, engineById } from "./tts-engines";
 import { addEntry, formatLog, loadLog, verdict, type SpeedEntry } from "./speedlog";
@@ -298,7 +299,11 @@ function heard(text: string): void {
   if (listening) return;
   const intent = intentOf(text);
   const control = intent === "pause" || intent === "resume" || intent === "stop";
-  if (!control && speaker.speaking && !speaker.paused && isEcho(text, recentSpoken)) return; // its own voice
+  // Its own voice coming back through the mic (this answer's sentences, said or about to be said).
+  const own = [...recentSpoken, ...lastSays.map((l) => splitMarkers(l).text)];
+  if (!control && (speaker.speaking || inflight) && !speaker.paused && isEcho(text, own)) return;
+  // While it talks, a new question needs a few clear words (not a stray phrase from the speakers).
+  if (intent === "ask" && speaker.speaking && !speaker.paused && normalizeWords(text) < 3) return;
   if (intent === "noise") return;
   clearTimeout(tailTimer);
   if (intent === "pause") {
