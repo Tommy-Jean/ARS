@@ -28,8 +28,9 @@ export function guessOutline(pages: string[]): { title: string; page: number }[]
 }
 
 async function readPdf(data: ArrayBuffer): Promise<{ pages: string[]; outline: { title: string; page: number }[] }> {
-  const pdfjs = await import("pdfjs-dist");
-  const workerUrl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
+  // The legacy build: WebKitGTK (Linux) can lag behind the newest JavaScript the modern build needs.
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const workerUrl = (await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")).default;
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
   const doc = await pdfjs.getDocument({ data, disableFontFace: true, useSystemFonts: false }).promise;
   const pages: string[] = [];

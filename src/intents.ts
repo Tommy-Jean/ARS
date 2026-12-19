@@ -41,5 +41,6 @@ export function isEcho(heard: string, recentlySpoken: string[]): boolean {
   if (words.length < 2) return false;
   const said = new Set(recentlySpoken.flatMap((s) => normalize(s).split(" ")));
   const hits = words.filter((w) => said.has(w)).length;
-  return hits / words.length >= 0.6;
+  // 50%: the recognizer garbles some of ARS's words ("a mutex" -> "a new text") even when it's an echo.
+  return hits / words.length >= 0.5;
 }

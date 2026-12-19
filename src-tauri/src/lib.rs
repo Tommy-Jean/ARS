@@ -49,6 +49,9 @@ const DETAIL_W: f64 = 680.0;
 const DETAIL_H: f64 = 450.0;
 const MODEL_W: f64 = 780.0;
 const MODEL_H: f64 = 520.0;
+/// Box 1 (same as tauri.conf.json).
+const BOARD_W: f64 = 860.0;
+const BOARD_H: f64 = 560.0;
 
 /// Where ARS's own windows are (physical pixels, desktop coordinates), so they can be
 /// blanked out of its screen frames. ARS stays visible to your recordings and screen
@@ -532,26 +535,27 @@ const ANIM_FRAME: Duration = Duration::from_millis(16);
 fn min_size_of(label: &str) -> LogicalSize<f64> {
     if label == "board" { LogicalSize::new(480.0, 320.0) } else { LogicalSize::new(420.0, 280.0) }
 }
-/// A window's normal size (used when its current size is mid-animation).
-fn full_size(label: &str, win: &tauri::WebviewWindow) -> tauri::PhysicalSize<u32> {
-    let k = win.scale_factor().unwrap_or(1.0);
-    let (w, h) = match label { "board" => (860.0, 560.0), "board-2" => (MODEL_W, MODEL_H), _ => (DETAIL_W, DETAIL_H) };
+/// A box's normal size on the orb's screen. Always the design size: on Linux a window that
+/// hasn't been shown yet reports 0 x 0 (it only learns its size from the window manager once
+/// it's on screen), which used to put the boxes at the far right edge, shrunk and stacked.
+fn full_size(app: &AppHandle, label: &str) -> tauri::PhysicalSize<u32> {
+    let k = orb_monitor(app).map(|m| m.scale_factor()).unwrap_or(1.0);
+    let (w, h) = match label { "board" => (BOARD_W, BOARD_H), "board-2" => (MODEL_W, MODEL_H), _ => (DETAIL_W, DETAIL_H) };
     tauri::PhysicalSize::new((w * k) as u32, (h * k) as u32)
 }
 fn lerp(a: i32, b: i32, t: f64) -> i32 {
     a + ((b - a) as f64 * t).round() as i32
 }
 
-/// Show `win` at `to`, growing out of the orb.
-fn pop_from_orb(app: &AppHandle, win: &tauri::WebviewWindow, to: PhysicalPosition<i32>) -> Result<(), String> {
-    let (Some((ox, oy)), Ok(size)) = (orb_center(app), win.outer_size()) else {
+/// Show `win` at `to` with `size`, growing out of the orb.
+fn pop_from_orb(app: &AppHandle, win: &tauri::WebviewWindow, to: PhysicalPosition<i32>, size: tauri::PhysicalSize<u32>) -> Result<(), String> {
+    let Some((ox, oy)) = orb_center(app) else {
+        let _ = win.set_size(size);
         let _ = win.set_position(to);
         return show_pinned(win);
     };
     let label = win.label().to_string();
     let g = anim_start(&label);
-    // Interrupting a shrink: the window is smaller than its real size right now.
-    let size = if shrinking(&label) { full_size(&label, win) } else { size };
     set_shrinking(&label, false);
     let small = tauri::PhysicalSize::new((size.width / 8).max(60), (size.height / 8).max(40));
     let start = PhysicalPosition::new(ox - small.width as i32 / 2, oy - small.height as i32 / 2);
@@ -622,7 +626,7 @@ fn shrink_into_orb(app: &AppHandle, win: &tauri::WebviewWindow) {
 fn show_board(app: AppHandle) -> Result<(), String> {
     let board = app.get_webview_window("board").ok_or("board window missing")?;
     if !showing(&board) {
-        let size = if shrinking("board") { full_size("board", &board) } else { board.outer_size().map_err(|e| e.to_string())? };
+        let size = full_size(&app, "board");
         let to = match orb_monitor(&app) {
             Some(m) => {
                 let scale = m.scale_factor();
@@ -632,7 +636,7 @@ fn show_board(app: AppHandle) -> Result<(), String> {
             }
             None => board.outer_position().unwrap_or(PhysicalPosition::new(0, 0)),
         };
-        pop_from_orb(&app, &board, to)?;
+        pop_from_orb(&app, &board, to, size)?;
     }
     Ok(())
 }
@@ -697,14 +701,16 @@ fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
         // The first window may still be growing out of the orb: place this one from where the
         // first window is going, not where it is right now.
         let first_to = first_target(&app, &first);
-        let s = if shrinking(&label) { Ok(full_size(&label, &win)) } else { win.outer_size() };
-        if let (Some(p), Ok(s)) = (first_to, s) {
+        let s = full_size(&app, &label);
+        if let Some(p) = first_to {
             let k = first.scale_factor().unwrap_or(1.0);
             let gap = (16.0 * k) as i32;
             let left = orb_monitor(&app).map(|m| m.position().x).unwrap_or(0);
-            let y = if n == 2 { p.y } else { p.y + s.height as i32 + gap };
-            pop_from_orb(&app, &win, PhysicalPosition::new((p.x - s.width as i32 - gap).max(left), y))?;
+            // Window 2 beside window 1; window 3 under window 2.
+            let y = if n == 2 { p.y } else { p.y + full_size(&app, "board-2").height as i32 + gap };
+            pop_from_orb(&app, &win, PhysicalPosition::new((p.x - s.width as i32 - gap).max(left), y), s)?;
         } else {
+            let _ = win.set_size(s);
             show_pinned(&win)?;
         }
     }
@@ -828,6 +834,37 @@ fn selftest_mode() -> bool {
     std::env::var("ARS_SELFTEST").is_ok_and(|v| v == "1")
 }
 
+/// Self-test only: seconds to keep the windows up before quitting (ARS_SELFTEST_HOLD).
+#[tauri::command]
+fn selftest_hold() -> String {
+    if selftest_mode() { std::env::var("ARS_SELFTEST_HOLD").unwrap_or_default() } else { String::new() }
+}
+
+/// Self-test only: where each ARS window is, how big, and whether it's pinned on top.
+#[tauri::command]
+fn selftest_windows(app: AppHandle) -> String {
+    if !selftest_mode() {
+        return String::new();
+    }
+    let mut out = Vec::new();
+    for label in ["main", "board", "board-2", "board-3"] {
+        let Some(w) = app.get_webview_window(label) else { out.push(format!("{label}: not created")); continue };
+        let p = w.outer_position().map(|p| format!("{},{}", p.x, p.y)).unwrap_or_else(|_| "?".into());
+        let s = w.outer_size().map(|s| format!("{}x{}", s.width, s.height)).unwrap_or_else(|_| "?".into());
+        out.push(format!(
+            "{label}: visible {} at {p} size {s} on-top {}",
+            w.is_visible().unwrap_or(false),
+            w.is_always_on_top().map(|b| b.to_string()).unwrap_or_else(|_| "?".into())
+        ));
+    }
+    if let Some(m) = orb_monitor(&app) {
+        out.push(format!("orb monitor: at {},{} size {}x{} scale {}", m.position().x, m.position().y, m.size().width, m.size().height, m.scale_factor()));
+    }
+    #[cfg(target_os = "linux")]
+    out.push(format!("GDK_BACKEND={:?} WEBKIT_DISABLE_DMABUF_RENDERER={:?}", std::env::var("GDK_BACKEND").ok(), std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").ok()));
+    out.join("\n")
+}
+
 #[tauri::command]
 fn selftest_report(app: AppHandle, text: String) {
     if selftest_mode() {
@@ -894,6 +931,11 @@ fn prefer_x11_on_wayland() {
     let opted_out = std::env::var("ARS_NATIVE_WAYLAND").is_ok_and(|v| v == "1");
     if wayland && !opted_out && std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some() {
         std::env::set_var("GDK_BACKEND", "x11");
+    }
+    // WebKitGTK's DMA-BUF renderer shows blank (or crashing) windows on many NVIDIA setups,
+    // especially through XWayland. The shared-memory path works everywhere; WebGL still uses the GPU.
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 }
 
@@ -1001,6 +1043,8 @@ pub fn run() {
             hide_extra_boards,
             selftest_mode,
             selftest_report,
+            selftest_windows,
+            selftest_hold,
             tts_available,
             tts_warm,
             tts_run

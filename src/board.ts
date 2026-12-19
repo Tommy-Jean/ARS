@@ -820,21 +820,26 @@ if (inApp()) {
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") void emit("ars:cancel");
   });
-  void me.listen<{ title?: string }>("board:reset", (e) => resetBoard(e.payload.title || "…"));
-  void me.listen<string>("board:title", (e) => (titleEl.textContent = e.payload));
-  void me.listen<{ cmds: DrawCmd[]; ms: number }>("board:play", (e) => play(e.payload.cmds, e.payload.ms));
-  void me.listen<{ text: string; kind?: "thinking" | "live" | "done" | "error" }>("board:status", (e) =>
-    setStatus(e.payload.text, e.payload.kind ?? ""),
-  );
-  void me.listen<string>("board:diagnostics", (e)=>receiveAudit(e.payload));
-  void me.listen<{ id: string }>("board:point", (e) => { if (!pointAt(e.payload.id)) glow(); });
-  void me.listen("board:glow", () => glow());
+  const listening = [
+    me.listen<{ title?: string }>("board:reset", (e) => resetBoard(e.payload.title || "…")),
+    me.listen<string>("board:title", (e) => (titleEl.textContent = e.payload)),
+    me.listen<{ cmds: DrawCmd[]; ms: number }>("board:play", (e) => play(e.payload.cmds, e.payload.ms)),
+    me.listen<{ text: string; kind?: "thinking" | "live" | "done" | "error" }>("board:status", (e) =>
+      setStatus(e.payload.text, e.payload.kind ?? ""),
+    ),
+    me.listen<string>("board:diagnostics", (e) => receiveAudit(e.payload)),
+    me.listen<{ id: string }>("board:point", (e) => { if (!pointAt(e.payload.id)) glow(); }),
+    me.listen("board:glow", () => glow()),
+    me.listen<{ available: boolean; running: boolean }>("board:deep", (e) => {
+      deeper.hidden = !e.payload.available && !e.payload.running;
+      deeper.disabled = e.payload.running;
+      deeper.textContent = e.payload.running ? "✦ Thinking deeper…" : "✦ Go deeper";
+    }),
+    me.listen("ars:ping", () => void emit("ars:board-ready", me.label)),
+  ];
   setOnPointed((p) => void emit("ars:pointed", { label: me.label, ...p }));
-  void me.listen<{ available: boolean; running: boolean }>("board:deep", (e) => {
-    deeper.hidden = !e.payload.available && !e.payload.running;
-    deeper.disabled = e.payload.running;
-    deeper.textContent = e.payload.running ? "✦ Thinking deeper…" : "✦ Go deeper";
-  });
+  // Everything is listening now: tell the orb it can send drawings.
+  void Promise.allSettled(listening).then(() => emit("ars:board-ready", me.label));
 }
 
 fit();

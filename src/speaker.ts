@@ -143,10 +143,13 @@ export class Speaker implements Voice {
 
   private prefetch(): void {
     if (this.generationBusy || !this.tts || this.state !== "ready") return;
+    let cached = false;
     for (const i of this.queue) {
       const hit = !i.buffer && !i.failed && i.text ? this.cache.get(this.cacheKey(i.text)) : undefined;
-      if (hit) { i.buffer = hit; clearTimeout(i.watchdog); }
+      if (hit) { i.buffer = hit; clearTimeout(i.watchdog); cached = true; }
     }
+    // A sentence it already made ("say that again"): play it now, don't wait for the watchdog.
+    if (cached && !this.playing && this.pausedLeft === null) { this.pump(); return; }
     const item = this.queue.slice(0, 2).find(i => !i.failed && !i.buffer && this.playing?.item !== i);
     if (!item) return;
     void this.generate(item.text).then(a => {

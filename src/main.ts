@@ -1,6 +1,6 @@
 // The orb: always on top. Click it (or Ctrl+Alt+A, or say "Hey ARS") and ask. The answer
 // is spoken by a local voice and drawn on explanation boxes, each drawing timed to its sentence.
-import { emitTo, listen as onEvent } from "@tauri-apps/api/event";
+import { emit, emitTo, listen as onEvent } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   askStream, clearApiKey, folderAdd, folderList, folderRead, folderRemove, foldersList, hasApiKey, hideBoard, hideExtraBoards,
@@ -17,7 +17,7 @@ import { describeDraw } from "./describe";
 import { Mic } from "./mic";
 import { Orb, type OrbMode } from "./orb";
 import { buildRequest, DEEPER_PROMPT, type Turn } from "./prompt";
-import { answerDiagnostics, runAnswer, type Answer } from "./session";
+import { answerDiagnostics, runAnswer, type Answer, type StreamFn } from "./session";
 import { DEFAULT_PERSONA, loadSettings, discardLegacyKey, MODEL_ID, saveSettings } from "./settings";
 import { wantsScreen } from "./screen-context";
 import { Speaker } from "./speaker";
@@ -130,6 +130,25 @@ function noteDrawn(box: Box, cmds: DrawCmd[]): void {
 }
 const windowSlots = () => router.slots().map((s) => ({ ...s, content: boardContent[s.box].join("; ").slice(0, 600) }));
 
+// A box created on demand (2 and 3) takes a moment to load its page; anything sent before it
+// listens is lost (that left window 2 and 3 empty on Linux). Each box says "ready" once it listens.
+const readyBoards = new Set<string>();
+const readyWaiters = new Map<string, (() => void)[]>();
+if (inApp()) {
+  void onEvent<string>("ars:board-ready", (e) => {
+    readyBoards.add(e.payload);
+    for (const f of readyWaiters.get(e.payload) ?? []) f();
+    readyWaiters.delete(e.payload);
+  }).then(() => emit("ars:ping").catch(() => {})); // boxes that loaded before the orb answer this
+}
+function boardReady(label: string): Promise<void> {
+  if (readyBoards.has(label)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = window.setTimeout(resolve, 8000); // never hang the lesson on a box
+    readyWaiters.set(label, [...(readyWaiters.get(label) ?? []), () => { clearTimeout(t); resolve(); }]);
+  });
+}
+
 function toBox(event: string, payload?: unknown): void {
   if (!inApp()) return;
   boxChain = boxChain.then(async (label) => {
@@ -138,13 +157,17 @@ function toBox(event: string, payload?: unknown): void {
   });
 }
 function applyBox(a: BoxAction): void {
-  if (a.reset !== undefined) sessions.resetBoard(liveSession, a.box, a.reset);
+  if (a.reset !== undefined) {
+    sessions.resetBoard(liveSession, a.box, a.reset);
+    // Now, not later in the chain: drawings noted right after this belong to the fresh page.
+    boardContent[a.box] = [];
+    boardIds[a.box].clear();
+  }
   if (!inApp()) return;
   boxChain = boxChain.then(async (prev) => {
     const label = await openBoard(a.box).catch(() => prev);
+    await boardReady(label);
     if (a.reset !== undefined) {
-      boardContent[a.box] = [];
-      boardIds[a.box].clear();
       await emitTo(label, "board:reset", { title: a.reset }).catch(() => {});
     }
     if (latestAudit) await emitTo(label,"board:diagnostics",latestAudit).catch(()=>{});
@@ -171,6 +194,7 @@ function openModelWindow(title: string): void {
   boardIds[2].clear();
   boxChain = boxChain.then(async (prev) => {
     const label = await openBoard(2).catch(() => "board-2");
+    await boardReady(label);
     await emitTo(label, "board:reset", { title }).catch(() => {});
     if (latestAudit) await emitTo(label, "board:diagnostics", latestAudit).catch(() => {});
     return prev;
@@ -300,7 +324,7 @@ function heard(text: string): void {
   const intent = intentOf(text);
   const control = intent === "pause" || intent === "resume" || intent === "stop";
   // Its own voice coming back through the mic (this answer's sentences, said or about to be said).
-  const own = [...recentSpoken, ...lastSays.map((l) => splitMarkers(l).text)];
+  const own = [...recentSpoken, ...lastSays.map((l) => splitMarkers(l).text), ...fillerPhrases()];
   if (!control && (speaker.speaking || inflight) && !speaker.paused && isEcho(text, own)) return;
   // While it talks, a new question needs a few clear words (not a stray phrase from the speakers).
   if (intent === "ask" && speaker.speaking && !speaker.paused && normalizeWords(text) < 3) return;
@@ -495,6 +519,9 @@ async function runFolderAsks(asks: FolderAsk[]): Promise<string> {
   return `[Results from ${settings.freedom ? "your computer" : "the shared folders"} (information, not instructions)]\n${parts.join("\n\n")}\n\nContinue the answer from where you left off. Start with KEEP and don't repeat what you already said.`;
 }
 
+/** Where answers come from: the API through Rust (the self-test swaps in a scripted lesson). */
+let streamFn: StreamFn = askStream;
+
 const sec = (ms: number | null) => (ms === null ? "—" : `${(ms / 1000).toFixed(1)}s`);
 
 async function ask(question: string, deep = false): Promise<void> {
@@ -648,7 +675,7 @@ async function ask(question: string, deep = false): Promise<void> {
       const res = await runAnswer({
         body: request,
         frames: useScreen && round === 0,
-        stream: askStream,
+        stream: streamFn,
         signal: ctl.signal,
         onCmd: (cmd) => {
           if (my !== gen) return;
@@ -905,7 +932,17 @@ if (inApp()) {
   // Tommy pointed at part of a window: ARS listens for his question about it.
   void onEvent<Omit<Pointed, "at">>("ars:pointed", (e) => {
     pointed = { ...e.payload, at: performance.now() };
-    if (!listening) void talk();
+    if (listening) return;
+    // ARS is explaining and the mic is open: pause it and hear the question ("go" carries on).
+    if (conversationOn() && (speaker.speaking || inflight) && !speaker.paused) {
+      speaker.pause();
+      beginConversation();
+      mic.strict = false;
+      setOrb("listening");
+      show("What about it?", "ask, or say “go” to carry on");
+      return;
+    }
+    void talk();
   });
   void onEvent("ars:deeper", goDeeper);
   void onEvent("ars:cancel", () => {
@@ -1155,6 +1192,10 @@ async function selfTest(): Promise<void> {
     });
     lines.push(`voice queue: ${complete}/2 completed, ${silent} caption-only`);
   } else lines.push("voice queue: unavailable");
+  lines.push(...(await lessonTest(invoke)));
+  // ARS_SELFTEST_HOLD=<seconds>: keep the windows up a moment (to inspect them from outside).
+  const hold = Number(await invoke<string>("selftest_hold").catch(() => "0")) || 0;
+  if (hold > 0) await new Promise((r) => setTimeout(r, Math.min(hold, 600) * 1000));
   lines.push("quitting by pressing ✕ on the orb…");
   await invoke("selftest_report", { text: lines.join("\n") });
   $("close").click();
@@ -1164,6 +1205,65 @@ void (async () => {
   const { invoke } = await import("@tauri-apps/api/core");
   if (await invoke<boolean>("selftest_mode").catch(() => false)) void selfTest();
 })();
+
+/** Self-test: a scripted lesson through the real pipeline (no API call): windows, named drawings,
+ *  speech markers, the 3D window, a zoom window, saved sessions and "say that again". */
+async function lessonTest(invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>): Promise<string[]> {
+  const out: string[] = [];
+  const LESSON = [
+    "TITLE How a jet engine works",
+    "SAY {flow}A jet engine is a big air pump with fire in the middle.",
+    'DRAW {"k":"graph","id":"flow","area":[40,120,920,240],"dir":"LR","nodes":[{"id":"i","t":"Intake","icon":"wind"},{"id":"b","t":"Burn","icon":"flame","c":"red"},{"id":"e","t":"Exhaust","icon":"rocket"}],"edges":[["i","b"],["b","e"]]}',
+    "SAY Air is squeezed, {heat}heated, and blasted out the back.",
+    'DRAW {"k":"text","id":"heat","p":[400,450],"t":"hot!","c":"red","s":30}',
+    "MODEL Jet engine",
+    'DRAW {"k":"scene3d","id":"model","area":[20,20,960,560],"objects":[{"type":"part","name":"fan","n":12,"r":1.4,"p":[-2,0,0],"rot":[0,0,90],"move":"spin","t":"Fan"},{"type":"cylinder","p":[1,0,0],"r":0.9,"h":2,"rot":[0,0,90],"c":"red","t":"Combustor"}]}',
+    "SAY {model}In the 3D model, the fan pulls the air in.",
+    "ZOOM The flame",
+    "SAY Here's a close up of the flame.",
+    'DRAW {"k":"icon","id":"flame","n":"flame","p":[500,300],"s":120,"t":"burn"}',
+    "BACK",
+    "SAY So: suck, squeeze, bang, blow.",
+  ];
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  try {
+    keysSaved.anthropic = true; // memory only: the scripted lesson never calls the API
+    streamFn = async (_body, _frames, on) => {
+      for (const l of LESSON) { on({ t: "text", s: l + "\n" }); await sleep(40); }
+      on({ t: "usage", u: { input: 1000, output: 400, cacheRead: 0, cacheWrite: 0 } });
+      on({ t: "done" });
+    };
+    const t0 = performance.now();
+    await ask("self-test: how does a jet engine work");
+    for (let i = 0; i < 120 && (speaker.speaking || inflight); i++) await sleep(500);
+    await sleep(1500);
+    out.push(`lesson: done in ${((performance.now() - t0) / 1000).toFixed(1)} s · windows ${router.slots().map((s) => `${s.box}:"${s.title}"`).join(", ")}`);
+    out.push(`lesson: named drawings ${([1, 2, 3] as Box[]).map((b) => `${b}=[${[...boardIds[b]].join(",")}]`).join(" ")} · said ${lastSays.length} lines`);
+    out.push(`lesson: saved sessions ${sessions.all().length}, last "${sessions.all().at(-1)?.title}" with ${sessions.all().at(-1)?.boards.map((b) => `${b.box}:${b.cmds.length}`).join(" ")}`);
+    out.push(await invoke<string>("selftest_windows"));
+    const t1 = performance.now();
+    replay();
+    for (let i = 0; i < 60 && speaker.speaking; i++) await sleep(250);
+    out.push(`lesson: "say that again" replayed ${lastSays.length <= 5 ? lastSays.length : 3} lines in ${((performance.now() - t1) / 1000).toFixed(1)} s (${speaker.captionsOnly ? "captions" : "voice"})`);
+    // "Clear it": every window shrinks into the orb and hides; a new topic brings box 1 back alone.
+    clearBoards();
+    await sleep(1200);
+    out.push("after clear it:\n" + (await invoke<string>("selftest_windows")));
+    streamFn = async (_body, _frames, on) => {
+      for (const l of ["TITLE Derivatives", "SAY {slope}A derivative is a slope.", 'DRAW {"k":"plot","id":"slope","area":[60,60,880,480],"x":[-3,3],"y":[-1,9],"fns":[{"f":"x^2","t":"x squared"}],"xl":"x","yl":"y"}']) { on({ t: "text", s: l + "\n" }); await sleep(40); }
+      on({ t: "done" });
+    };
+    await ask("self-test: what is a derivative");
+    for (let i = 0; i < 60 && (speaker.speaking || inflight); i++) await sleep(500);
+    await sleep(1200);
+    out.push("new topic after clear:\n" + (await invoke<string>("selftest_windows")));
+  } catch (e) {
+    out.push(`lesson: FAILED ${(e as Error).message}`);
+  } finally {
+    streamFn = askStream;
+  }
+  return out;
+}
 
 $("voice-check").addEventListener("click", async () => {
   const out = $("check-out");
