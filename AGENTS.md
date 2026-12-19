@@ -57,8 +57,13 @@ What Tommy has asked for so far (all built):
    Credential Manager (service `ARS`, users `anthropic-api-key` and `openai-api-key`, `src-tauri/src/secret.rs`) and read
    only by Rust (on Linux: the desktop keyring, same service and user names). It is never returned to the webview, logged, printed or committed. Never ask
    Tommy for the key and never put it in a chat, file or CI secret.
-2. **No file writes, no shell; reads only in shared folders.** Tommy asked (2026-12-18) for two exceptions, both
-   enforced by the guard: `folders.rs` may READ inside folders he picked with the system folder picker (list kept in
+2. **No shell; reads only in shared folders; no file writes unless Tommy switches on "Computer freedom".**
+   Computer freedom (Settings, OFF by default; Tommy's list item, built 2026-12-19) lets `computer.rs` READ/LIST his own
+   folders (home, shared folders, other drives; never hidden/settings folders, AppData, system folders or secret-looking
+   files), CREATE new files/folders there (create_new: never overwrites; no runnable types like .exe/.bat/.ps1/.desktop),
+   and CHANGE or DELETE (to the Trash, `trash` crate) only after Tommy clicks Allow in the orb's bubble. Every action is
+   logged on Settings → Activity. No mouse/keyboard control, no running programs. Tommy also asked (2026-12-18) for two
+   earlier exceptions, both enforced by the guard: `folders.rs` may READ inside folders he picked with the system folder picker (list kept in
    the key store, user `allowed-folders`; never writes; refuses secret-looking files), and `browser.rs` may start
    the DEFAULT browser (explorer.exe on Windows, xdg-open on Linux) with one checked http(s) URL. Tommy: "not
    necessarily Firefox, any default browser". Nothing else. No Tauri fs, shell, dialog, opener, process or http plugins;
@@ -70,15 +75,15 @@ What Tommy has asked for so far (all built):
    hard-coded URLs (`https://api.anthropic.com/v1/messages`, `https://api.openai.com/v1/responses`), picked by the model
    ID (claude-… / gpt-…). Each provider only ever gets its own key. Rust builds the whole request from a small neutral
    body, so no tools, storage or other fields can be added from the webview. Models ship inside the app.
-4. Screen frames stay in memory (ring buffer of 12, 1 fps); never written to disk.
+4. Screen frames stay in memory (ring buffer of 12, 1 fps; one per question on Wayland); never written to disk.
 5. Don't open or edit the app-data folder on Tommy's PC (`%LOCALAPPDATA%\dev.ars.app`).
 6. Git: work on a branch, don't push to `main` or merge without asking Tommy.
 
 ## Branches (important)
 
-As of 2026-12-18, **current work is on branch `claude/speed-two-windows`**, based on `codex/visual-playground` (PR #3),
-which is based on `claude/credential-manager` (PR #2). `main` is the old v0. Continue on the newest branch unless Tommy
-asks to merge or use another branch.
+As of 2026-12-19, **current work is on branch `claude/ars-full-list`**, on top of `claude/wayland-screenshots` →
+`claude/speed-log-voice` → `claude/speed-two-windows` → `codex/visual-playground` (PR #3) → `claude/credential-manager` (PR #2).
+`main` is the old v0. Continue on the newest branch unless Tommy asks to merge or use another branch.
 
 ## How it fits together
 
@@ -154,7 +159,31 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
   called from Rust like ask.rs, with the same key-handling rules.
 - Cancelling (Esc) stops waiting, but the HTTP request finishes in the background.
 - Ideas Tommy mentioned earlier: saved lessons. Screen annotation is implemented as a bounded click-through primary-monitor overlay; native Windows behavior still needs user confirmation.
-- **Tommy's confirmed list (2026-12-18), do these in small batches, after he has tested the last one:**
+- **Built overnight 2026-12-19 on `claude/ars-full-list` (Tommy said: do the whole list, no stopping). CI-green on Windows +
+  Linux, but NOT yet tried by Tommy; anything he reports wrong comes first:**
+  - Ubuntu/Wayland: ARS runs through XWayland (`GDK_BACKEND=x11`, set in `prefer_x11_on_wayland` before GTK starts) so
+    always-on-top and window positions work (GNOME ignores both for native Wayland apps). `ARS_NATIVE_WAYLAND=1` opts out.
+  - Feedback notes (NOTE "Feedback: …") + Settings shows notes as an editable list; quiz only on request (prompt).
+  - Visuals fit the question; Haiku picks 1-3 windows (prompt). Rust still caps at 3 windows.
+  - Voice engine plug: `src/tts-engines.ts` + "Voice engine" setting (Kokoro only).
+  - Daily API cost: Rust passes token counts (`sse::usage_of`, `AskEvent::Usage`); `src/cost.ts`; Settings → API cost.
+  - Saved sessions (`src/sessions.ts`): each topic saved as a recipe; "pull up yesterday's calculus" adds the list to the
+    question and Haiku answers `RESUME <n>`.
+  - Named drawings: any DRAW may have `"id"`; `{id}` markers in SAY (not spoken) make the board circle it as the voice
+    gets there (`board:point`), its window glows; same id replaces; `{"k":"erase","id":…}`. Pointing back: click/circle
+    on a board → `ars:pointed` → ARS listens; the question carries what was pointed at.
+  - Conversation mode (`src/intents.ts`, `mic.startConversation`): mic open while ARS talks + 4 s after; "wait"/"go"
+    pause/resume (`speaker.pause/resume`), "stop", "say that again" (replays cached audio, no API call), "clear it".
+    Echo guard: louder threshold while ARS talks + transcript-vs-its-own-sentences check.
+  - Windows pop out of the orb and shrink back (`pop_from_orb` / `shrink_into_orb`, ~0.25 s, per-window animation
+    generation). Multi-monitor: capture, screen marks and boards use the monitor the orb is on (`orb_monitor`).
+  - Teach from material (`src/material.ts`, pdf.js in the webview): drop a PDF/.txt/.md on the orb; ARS gets the
+    outline, asks where to start, then `PAGES a-b` (15 pages max per request).
+  - Computer freedom (see hard rule 2).
+  - Prompt: spoken questions may have recognizer mistakes; Haiku works out the meaning.
+  Not built: flicking a window into the orb (only "clear it" / ✕ / New topic shrink it), mouse/keyboard control, moving
+  or resizing OTHER apps' windows, picking a specific video online (ARS opens the search page). Clutter still parked.
+- **Tommy's confirmed list (2026-12-18), for reference (now built, see above):**
   1. Interrupt by voice: today the orb or Esc cuts ARS off, but the mic is off while ARS talks. He wants to talk over it.
   2. No fixed number of windows: Haiku decides what the question needs (cap around 3-4), ideally planned up front.
   3. Visuals fit the question: a formula gets diagrams and the formula written out; 3D only when it helps (geometry, machines).
@@ -174,7 +203,7 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
 - Next planned (2026-12-18): measure real speed on Tommy's PC with the timer, then grow the parts library from the
   topics he actually asks about. Optional later: GPT-Image-2.5 Flare as a "show me a real picture" extra (window 3),
   never the main visual (~12-15 s, flat image, no streaming).
-- **Wayland (Ubuntu's default, no Xorg session on newer Ubuntu):** every capture goes through the system screenshot
+- **Wayland (Ubuntu's default, no Xorg session on newer Ubuntu):** ARS's windows run through XWayland (see above). Every capture goes through the system screenshot
   portal (flash, sound, saved file). So on Wayland `start_watch` runs no 1 fps loop; `ask_stream` takes ONE frame when
   the question needs the screen (2026-12-18, Tommy saw ARS "spamming screenshots"). Turning the eye off now sticks:
   asking a question no longer switches watching back on until Tommy clicks the eye again.
