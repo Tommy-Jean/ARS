@@ -38,13 +38,14 @@ export function loadSettings(store: StorageLike = localStorage): Settings {
     voice: voiceFor(s.voiceEngine as string, s.voice),
     wake: s.wake !== false,
     conversation: s.conversation !== false,
+    freedom: s.freedom === true,
     persona: typeof s.persona === "string" && s.persona.trim() ? s.persona.slice(0, 2000) : DEFAULT_PERSONA,
   };
 }
 
 /** Saves models, style and voice speed only. The API key never goes into web storage. */
 export function saveSettings(s: Settings, store: StorageLike = localStorage): void {
-  store.setItem(KEY, JSON.stringify({ v: SETTINGS_VERSION, fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode, voiceEngine: s.voiceEngine, voice: s.voice, wake: s.wake, conversation: s.conversation, persona: s.persona }));
+  store.setItem(KEY, JSON.stringify({ v: SETTINGS_VERSION, fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode, voiceEngine: s.voiceEngine, voice: s.voice, wake: s.wake, conversation: s.conversation, freedom: s.freedom === true, persona: s.persona }));
 }
 
 /** Remove a v0 plaintext credential from web storage. Keys live only in Credential Manager. */

@@ -1,5 +1,6 @@
 mod ask;
 mod browser;
+mod computer;
 mod folders;
 mod secret;
 mod sse;
@@ -310,6 +311,56 @@ fn folder_list(f: State<Folders>, path: String) -> Result<String, String> {
 #[tauri::command]
 fn folder_read(f: State<Folders>, path: String) -> Result<String, String> {
     folders::read(&f.roots()?, &path)
+}
+
+// --- computer freedom (off unless Tommy switches it on in Settings) ---------------
+
+struct Freedom(AtomicBool);
+
+#[tauri::command]
+fn set_computer_freedom(fr: State<Freedom>, on: bool) {
+    fr.0.store(on, Ordering::SeqCst);
+}
+
+fn freedom_roots(fr: &State<Freedom>, f: &State<Folders>) -> Result<Vec<std::path::PathBuf>, String> {
+    if !fr.0.load(Ordering::SeqCst) {
+        return Err("Computer freedom is off (Settings).".into());
+    }
+    f.roots()
+}
+
+#[tauri::command]
+fn computer_list(fr: State<Freedom>, f: State<Folders>, path: String) -> Result<String, String> {
+    let shared = freedom_roots(&fr, &f)?;
+    folders::list_path(&computer::readable(&shared, &path)?)
+}
+
+#[tauri::command]
+fn computer_read(fr: State<Freedom>, f: State<Folders>, path: String) -> Result<String, String> {
+    let shared = freedom_roots(&fr, &f)?;
+    folders::read_path(&computer::readable(&shared, &path)?)
+}
+
+#[tauri::command]
+fn computer_create(fr: State<Freedom>, f: State<Folders>, path: String, text: String) -> Result<String, String> {
+    computer::create(&freedom_roots(&fr, &f)?, &path, &text)
+}
+
+#[tauri::command]
+fn computer_mkdir(fr: State<Freedom>, f: State<Folders>, path: String) -> Result<String, String> {
+    computer::mkdir(&freedom_roots(&fr, &f)?, &path)
+}
+
+/// Only called after Tommy clicked Allow in the orb's bubble.
+#[tauri::command]
+fn computer_change(fr: State<Freedom>, f: State<Folders>, path: String, text: String, append: bool) -> Result<String, String> {
+    computer::change(&freedom_roots(&fr, &f)?, &path, &text, append)
+}
+
+/// Only called after Tommy clicked Allow. Goes to the Trash / Recycle Bin.
+#[tauri::command]
+fn computer_delete(fr: State<Freedom>, f: State<Folders>, path: String) -> Result<String, String> {
+    computer::delete(&freedom_roots(&fr, &f)?, &path)
 }
 
 #[tauri::command]
@@ -869,6 +920,7 @@ pub fn run() {
             annotation_allowed: AtomicBool::new(false),
         })
         .manage(OverlayGen(Arc::new(AtomicU64::new(0))))
+        .manage(Freedom(AtomicBool::new(false)))
         .manage(AskGen(Arc::new(AtomicU64::new(0))))
         .manage(Arc::new(tts::Tts::default()))
         .plugin(
@@ -933,6 +985,13 @@ pub fn run() {
             folder_list,
             folder_read,
             open_url,
+            set_computer_freedom,
+            computer_list,
+            computer_read,
+            computer_create,
+            computer_mkdir,
+            computer_change,
+            computer_delete,
             clear_screen_marks,
             show_board,
             open_board,

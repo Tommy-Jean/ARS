@@ -34,6 +34,16 @@ export const folderAdd = () => call<string[]>("folder_add");
 export const folderRemove = (path: string) => call<string[]>("folder_remove", { path });
 export const folderList = (path: string) => call<string>("folder_list", { path });
 export const folderRead = (path: string) => call<string>("folder_read", { path });
+/** Computer freedom (off unless switched on in Settings): Rust checks every path. */
+export const setComputerFreedom = (on: boolean) => call<void>("set_computer_freedom", { on });
+export const computerList = (path: string) => call<string>("computer_list", { path });
+export const computerRead = (path: string) => call<string>("computer_read", { path });
+export const computerCreate = (path: string, text: string) => call<string>("computer_create", { path, text });
+export const computerMkdir = (path: string) => call<string>("computer_mkdir", { path });
+/** Only after Tommy clicked Allow. */
+export const computerChange = (path: string, text: string, append: boolean) => call<string>("computer_change", { path, text, append });
+/** Only after Tommy clicked Allow. Moves to the Trash / Recycle Bin. */
+export const computerDelete = (path: string) => call<string>("computer_delete", { path });
 /** Open a web page in the default browser. */
 export const openUrl = (url: string) => call<void>("open_url", { url });
 

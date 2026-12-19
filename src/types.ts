@@ -11,5 +11,7 @@ export interface Settings {
   wake: boolean;
   /** Conversation mode: talk over ARS and follow up without "Hey ARS" (mic stays open ~4 s after it finishes). */
   conversation?: boolean;
+  /** Computer freedom: read his folders, create new files; changes and deletes need an Allow click. Off by default. */
+  freedom?: boolean;
   persona: string;
 }

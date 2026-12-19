@@ -49,7 +49,7 @@ pub fn add_root(roots: &mut Vec<PathBuf>, picked: &Path) -> Result<bool, String>
     Ok(true)
 }
 
-fn secretish(name: &str) -> bool {
+pub fn secretish(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n == ".env"
         || n.starts_with(".env.")
@@ -100,7 +100,12 @@ fn size(n: u64) -> String {
 
 /// What's in a shared folder: sub-folders first, then files with their sizes.
 pub fn list(roots: &[PathBuf], raw: &str) -> Result<String, String> {
-    let dir = resolve(roots, raw)?;
+    list_path(&resolve(roots, raw)?)
+}
+
+/// What's in a folder that was already checked (see `resolve`, or computer.rs).
+pub fn list_path(dir: &Path) -> Result<String, String> {
+    let dir = dir.to_path_buf();
     if !dir.is_dir() {
         return Err("That's a file, not a folder. Use READ for files.".into());
     }
@@ -131,7 +136,11 @@ pub fn list(roots: &[PathBuf], raw: &str) -> Result<String, String> {
 
 /// A text file from a shared folder, up to 200 KB.
 pub fn read(roots: &[PathBuf], raw: &str) -> Result<String, String> {
-    let path = resolve(roots, raw)?;
+    read_path(&resolve(roots, raw)?)
+}
+
+/// A text file that was already checked (see `resolve`, or computer.rs), up to 200 KB.
+pub fn read_path(path: &Path) -> Result<String, String> {
     if !path.is_file() {
         return Err("That's a folder, not a file. Use LIST for folders.".into());
     }

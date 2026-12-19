@@ -1,6 +1,7 @@
-// Guard: ARS must have no way to write files, and no way to read them except the
-// folders Tommy shares in Settings (read-only, folders.rs). It starts no programs
-// except the default browser for a web page (browser.rs).
+// Guard: ARS reads files only in the folders Tommy shares in Settings (read-only, folders.rs),
+// unless he switches on "Computer freedom" (Tommy's list, 2026-12-18): then computer.rs may read
+// his own folders and create NEW files there, and change or delete (to the Trash) only after he
+// clicks Allow. Nothing else writes. It starts no programs except the default browser (browser.rs).
 // Fails CI if someone adds a file/shell/dialog/opener plugin, widens permissions,
 // uses filesystem or process APIs anywhere else in Rust, adds any write API, re-enables
 // file drag-and-drop, gives the webview network access, or lets frontend code handle a key.
@@ -29,11 +30,15 @@ const rust = readdirSync("src-tauri/src").filter((f) => f.endsWith(".rs"));
 const FS_READ = [/std::fs/, /tokio::fs/, /\bFile::open/, /read_dir/];
 for (const f of rust) {
   const src = read(`src-tauri/src/${f}`).split("#[cfg(test)]")[0];
-  // Reading is allowed only in folders.rs (shared folders, read-only).
-  if (f !== "folders.rs") for (const pat of FS_READ) if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (file access belongs in folders.rs only)`);
-  // Writing, renaming or deleting files is never allowed, anywhere.
-  for (const pat of [/\bFile::create/, /OpenOptions/, /fs::write/, /create_dir/, /remove_(file|dir)/, /fs::rename/, /fs::copy/, /set_permissions/, /fs::(hard_link|soft_link)|::fs::symlink/]) {
-    if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (ARS never writes files)`);
+  // Reading is allowed only in folders.rs (shared folders) and computer.rs (computer freedom).
+  if (f !== "folders.rs" && f !== "computer.rs") for (const pat of FS_READ) if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (file access belongs in folders.rs / computer.rs only)`);
+  // Writing is allowed only in computer.rs (new files, and changes after an Allow click).
+  // Renaming, copying, permissions, links and permanent deletes are never allowed, anywhere.
+  for (const pat of [/\bFile::create/, /OpenOptions/, /fs::write/, /create_dir/]) {
+    if (f !== "computer.rs" && pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (only computer.rs writes files)`);
+  }
+  for (const pat of [/remove_(file|dir)/, /fs::rename/, /fs::copy/, /set_permissions/, /fs::(hard_link|soft_link)|::fs::symlink/]) {
+    if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (ARS never renames, copies, re-permissions or permanently deletes files)`);
   }
   // Starting another program is allowed only in browser.rs (the default browser).
   // std::process::exit (to quit) is fine everywhere.
@@ -45,6 +50,23 @@ for (const f of rust) {
   const launches = [...b.matchAll(/Command::new\(([^)]*)\)/g)].map((m) => m[1].trim());
   for (const l of launches) if (l !== '"explorer.exe"' && l !== '"xdg-open"') problems.push(`browser.rs starts ${l} (only the default browser: explorer.exe on Windows, xdg-open on Linux)`);
   if (!/check_url\(raw\)\?/.test(b)) problems.push("browser.rs must check the address before opening it");
+}
+
+{
+  // computer.rs: every write goes through target() (allowed places, no runnable files), new files
+  // can't overwrite (create_new), and deleting only moves to the Trash.
+  const c = read("src-tauri/src/computer.rs").split("#[cfg(test)]")[0];
+  if (!/fn target\(/.test(c) || !/BLOCKED_EXT/.test(c) || !/fn forbidden\(/.test(c)) problems.push("computer.rs lost its path checks (target / forbidden / BLOCKED_EXT)");
+  if (!/create_new\(true\)/.test(c)) problems.push("computer.rs must create files with create_new(true) (never overwrite)");
+  for (const m of c.matchAll(/OpenOptions::new\(\)/g)) void m;
+  if (/fs::write|File::create/.test(c)) problems.push("computer.rs must write through OpenOptions after target(), not fs::write/File::create");
+  const deletes = [...c.matchAll(/trash::delete/g)].length;
+  if (deletes !== 1) problems.push("computer.rs: deleting must go through trash::delete exactly once");
+  // Every computer command in lib.rs checks that Tommy switched computer freedom on.
+  const lib = read("src-tauri/src/lib.rs");
+  for (const m of lib.matchAll(/fn (computer_\w+)\(([^)]*)\)[^{]*\{([^}]*)\}/g)) {
+    if (!m[3].includes("freedom_roots(")) problems.push(`lib.rs ${m[1]} doesn't check that computer freedom is on`);
+  }
 }
 
 const conf = JSON.parse(read("src-tauri/tauri.conf.json"));
@@ -83,4 +105,4 @@ if (problems.length) {
   console.error("Filesystem-access guard FAILED:\n - " + problems.join("\n - "));
   process.exit(1);
 }
-console.log("Security guard passed: no file writes, reads only in shared folders, no programs but the browser, two API URLs.");
+console.log("Security guard passed: reads only in shared folders (or his own folders with computer freedom), writes only new files or allowed changes, no programs but the browser, two API URLs.");

@@ -54,6 +54,10 @@ export type Cmd =
   | { k: "read"; path: string }
   | { k: "resume"; n: number }
   | { k: "pages"; from: number; to: number }
+  | { k: "create"; path: string; text: string }
+  | { k: "mkdir"; path: string }
+  | { k: "change"; path: string; text: string; append: boolean }
+  | { k: "delete"; path: string }
   | { k: "graph"; area: Area; dir: "LR" | "TB"; nodes: GraphNode[]; edges: GraphEdge[] }
   | { k: "icon"; n: string; p: Pt; s: number; c: Color; t?: string }
   | { k: "math"; tex: string; p: Pt; s: number; c: Color }
@@ -72,7 +76,7 @@ export type Cmd =
 /** Commands that are not drawn but steer the session. */
 export type SceneCmd = Extract<Cmd, { k: "page" } | { k: "zoom" } | { k: "back" } | { k: "focus" }>;
 /** Commands that act outside the windows (open a site, read a shared folder) or open window 2. */
-export type ActionCmd = Extract<Cmd, { k: "model" } | { k: "open" } | { k: "list" } | { k: "read" } | { k: "resume" } | { k: "pages" }>;
+export type ActionCmd = Extract<Cmd, { k: "model" } | { k: "open" } | { k: "list" } | { k: "read" } | { k: "resume" } | { k: "pages" } | { k: "create" } | { k: "mkdir" } | { k: "change" } | { k: "delete" }>;
 /** A drawing. `id` names it, so speech can point at it and a later DRAW with the same id replaces it. */
 export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "keep" } | { k: "say" } | { k: "note" } | SceneCmd | ActionCmd> & { id?: string };
 /** A drawing's name: short, letters, digits, - and _. */
@@ -93,7 +97,7 @@ export function splitMarkers(say: string): { text: string; marks: { id: string; 
   const n = Math.max(1, text.length);
   return { text, marks: raw.map((r) => ({ id: r.id, at: Math.min(1, r.pos / n) })) };
 }
-export const isAction = (c: Cmd): c is ActionCmd => c.k === "model" || c.k === "open" || c.k === "list" || c.k === "read" || c.k === "resume" || c.k === "pages";
+export const isAction = (c: Cmd): c is ActionCmd => c.k === "model" || c.k === "open" || c.k === "list" || c.k === "read" || c.k === "resume" || c.k === "pages" || c.k === "create" || c.k === "mkdir" || c.k === "change" || c.k === "delete";
 
 export const isScene = (c: Cmd): c is SceneCmd => c.k === "page" || c.k === "zoom" || c.k === "back" || c.k === "focus";
 
@@ -142,7 +146,7 @@ const clean = (s: unknown, max: number) =>
   typeof s === "string" ? s.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "";
 
 export function parseLine(line: string): Cmd | null {
-  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|FOCUS|BACK|NOTE|KEEP|MODEL|OPEN|LIST|READ|RESUME|PAGES)\b\s*:?\s*(.*)$/i.exec(line);
+  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|FOCUS|BACK|NOTE|KEEP|MODEL|OPEN|LIST|READ|RESUME|PAGES|CREATE|MKDIR|CHANGE|DELETE)\b\s*:?\s*(.*)$/i.exec(line);
   if (!m) return null;
   const kind = m[1].toUpperCase();
   const rest = m[2].trim();
@@ -158,6 +162,21 @@ export function parseLine(line: string): Cmd | null {
   if (kind === "OPEN") {
     const url = webUrl(rest);
     return url ? { k: "open", url } : null;
+  }
+  if (kind === "MKDIR" || kind === "DELETE") {
+    const path = localPath(rest);
+    return path ? (kind === "MKDIR" ? { k: "mkdir", path } : { k: "delete", path }) : null;
+  }
+  if (kind === "CREATE" || kind === "CHANGE") {
+    try {
+      const v = JSON.parse(rest) as Record<string, unknown>;
+      const path = typeof v.path === "string" ? localPath(v.path) : null;
+      const text = typeof v.text === "string" ? v.text.slice(0, 1_000_000) : null;
+      if (!path || text === null) return null;
+      return kind === "CREATE" ? { k: "create", path, text } : { k: "change", path, text, append: v.mode === "append" };
+    } catch {
+      return null;
+    }
   }
   if (kind === "PAGES") {
     const m2 = /^(\d{1,4})(?:\s*(?:-|to|–)\s*(\d{1,4}))?$/.exec(rest);
