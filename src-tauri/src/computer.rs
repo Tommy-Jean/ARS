@@ -188,7 +188,9 @@ mod tests {
         assert!(create(&shared, d.join("go.desktop").to_str().unwrap(), "x").is_err());
         assert!(create(&shared, d.join(".config").join("autostart").join("a.txt").to_str().unwrap(), "x").is_err());
         assert!(create(&shared, d.join("passwords.txt").to_str().unwrap(), "x").is_err());
-        assert!(create(&shared, d.join("..").join("escape.txt").to_str().unwrap(), "x").is_err());
+        // Written as text, the way the model sends it (Path::join would already resolve ".." on Windows).
+        assert!(create(&shared, &format!("{}/../escape.txt", d.display()), "x").unwrap_err().contains(".."));
+        assert!(create(&shared, &format!("{}\\..\\escape.txt", d.display()), "x").unwrap_err().contains(".."));
         assert!(create(&shared, "relative.txt", "x").is_err());
         assert!(readable(&shared, "/etc/hostname").is_err() || home().map_or(false, |h| Path::new("/etc").starts_with(h)));
     }
