@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { boardContext, buildRequest, DEEP_MODEL, FAST_MODEL, DEEPER_PROMPT, REMINDER, systemText } from "../src/prompt";
 
-const settings = { fastModel: FAST_MODEL, deepModel: DEEP_MODEL, rate: 1, mode: "teach" as const, voice: "bm_george", wake: true, persona: "Call the user Tommy. Say Bingpot." };
+const settings = { fastModel: FAST_MODEL, deepModel: DEEP_MODEL, rate: 1, mode: "teach" as const, voice: "bm_george", wake: true, persona: "Call the user Tommy. Be brief." };
 
 describe("provider-neutral request", () => {
   it("defaults to Haiku for answers and Sonnet for going deeper", () => {
@@ -63,7 +63,7 @@ describe("provider-neutral request", () => {
     expect(r.messages.at(-2)).toEqual({ role: "assistant", content: "t39" });
     expect(r.messages.at(-1)).toEqual({ role: "user", content: `now\n${REMINDER}` });
     expect(systemText(r)).toContain("The user is a nursing student");
-    expect(systemText(r)).toContain("Call the user Tommy. Say Bingpot.");
+    expect(systemText(r)).toContain("Call the user Tommy. Be brief.");
     const next = buildRequest({ question: "another", history: [], settings, deep: false });
     expect(r.system.slice(0, 2)).toEqual(next.system.slice(0, 2));
   });

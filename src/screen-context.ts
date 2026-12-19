@@ -10,3 +10,9 @@ export function wantsScreen(question: string): boolean {
     || /\b(?:explain|help me with|what does) (?:this|that|it) (?:mean|here|part|bit|one)\b/i.test(q)
     || /\b(?:right here|over here|up here|down here|on here|on the left|on the right)\b/i.test(q);
 }
+
+/** Right after ARS opened a page, "what did this man do?" is about that page (Tommy, 2026-12-19:
+ *  no screenshot went, so it answered from memory without marking the page). */
+export function refersToOpenedPage(question: string): boolean {
+  return /\b(?:this|that|these|those|he|she|him|her|his|hers|they|them|their|it|its|here|there|the (?:page|article|site|video|guy|man|woman|person))\b/i.test(question);
+}

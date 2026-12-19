@@ -16,3 +16,17 @@ describe("drawing slips are drawn, not rejected", () => {
     expect(parseLine('DRAW {"k":"flow","pts":[[0,0]]}')).toBeNull();
   });
 });
+
+describe("marks on the screen", () => {
+  it("a box on the screen becomes a circle around it, and keeps its id", () => {
+    const c = parseLine('DRAW {"k":"screen","shape":"rect","p":[346,410,410,80],"c":"blue","id":"def"}');
+    expect(c).toMatchObject({ k: "screen", shape: "circle", c: "blue", id: "def" });
+    const [x, y, w, h] = (c as { p: number[] }).p;
+    expect(x).toBeLessThanOrEqual(346); expect(y).toBeLessThanOrEqual(410);
+    expect(x + w).toBeGreaterThanOrEqual(756); expect(y + h).toBeGreaterThanOrEqual(490);
+    expect(x + w).toBeLessThanOrEqual(1000);
+  });
+  it("circles keep their id too", () => {
+    expect(parseLine('DRAW {"k":"screen","shape":"circle","p":[10,10,100,100],"c":"green","id":"pic"}')).toMatchObject({ id: "pic" });
+  });
+});

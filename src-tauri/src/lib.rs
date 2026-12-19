@@ -976,6 +976,25 @@ fn webview_memory_mb() -> u64 {
     testlog::biggest_webview_mb()
 }
 
+/// Start the orb window's web process afresh (it reloads, and the orb brings its topic back).
+/// The memory guard uses it while ARS is idle: on Tommy's laptop that process grows until the
+/// system kills it, and a fresh one starts small.
+#[tauri::command]
+fn restart_orb_process(app: AppHandle) -> Result<(), String> {
+    let win = app.get_webview_window("main").ok_or("orb window missing")?;
+    testlog::note("memory", &format!("restarting the orb window's process to free memory · {}", testlog::memory_line()));
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::WebViewExt;
+        win.with_webview(|wv| wv.inner().terminate_web_process()).map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = win;
+    }
+    Ok(())
+}
+
 /// How many times the orb window has started in this run (1 = normal; more = it crashed and reloaded).
 #[tauri::command]
 fn orb_starts() -> u32 {
@@ -1273,6 +1292,7 @@ pub fn run() {
             tts_run,
             pocket_available,
             webview_memory_mb,
+            restart_orb_process,
             orb_starts,
             pocket_warm,
             pocket_say,

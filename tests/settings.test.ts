@@ -34,6 +34,12 @@ describe("settings", () => {
     saveSettings({...loadSettings(st), voiceEngine:"pocket", voice:"michael"}, st);
     expect(loadSettings(st)).toMatchObject({voiceEngine:"pocket",voice:"michael"});
   });
+  it("drops the Bingpot catchphrase from saved personas", () => {
+    const s = loadSettings(fakeStorage({ persona: "Be chill.\nWhen Tommy gets it right, say \"Bingpot!\" often.\nUse his name." }));
+    expect(s.persona).toBe("Be chill.\nUse his name.");
+    expect(loadSettings(fakeStorage({ persona: "Say Bingpot!" })).persona).toBe(DEFAULT_PERSONA);
+    expect(DEFAULT_PERSONA).not.toMatch(/bingpot/i);
+  });
   it("saveSettings never writes a key", () => {
     const st=fakeStorage({apiKey:"sk-ant-old"});
     saveSettings(loadSettings(st),st);

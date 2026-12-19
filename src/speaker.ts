@@ -250,6 +250,11 @@ export class Speaker implements Voice {
     return this.ctx;
   }
 
+  /** The memory probe: stop/restart the audio output (the sound card stream) while nothing plays. */
+  suspendOutput(): Promise<void> { return this.ctx && this.ctx.state === "running" ? this.ctx.suspend() : Promise.resolve(); }
+  resumeOutput(): Promise<void> { return this.ctx && this.ctx.state === "suspended" && this.pausedLeft === null ? this.ctx.resume() : Promise.resolve(); }
+  get outputOpen(): boolean { return !!this.ctx; }
+
   /** Call from a click: lets audio play even under strict autoplay rules. */
   unlock(): void {
     this.audio();

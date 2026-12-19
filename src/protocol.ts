@@ -35,7 +35,7 @@ export type Obj3 = {
   p?: V3; r?: number; h?: number; size?: V3; tube?: number; from?: V3; to?: V3; pts?: V3[]; turns?: number;
   f?: string; x?: [number, number]; y?: [number, number]; t?: string; opacity?: number; wire?: boolean; rot?: V3;
 };
-export type ScreenMark = { k: "screen"; shape: "circle" | "arrow"; p: Area; c: Color };
+export type ScreenMark = { k: "screen"; shape: "circle" | "arrow"; p: Area; c: Color; id?: string };
 export type Cmd =
   | QuizCmd
   | ScreenMark
@@ -205,7 +205,7 @@ export function parseLine(line: string): Cmd | null {
     return null;
   }
   const cmd = parseDraw(o);
-  if (cmd && cmd.k !== "screen" && typeof o.id === "string" && DRAW_ID.test(o.id.trim())) (cmd as DrawCmd).id = o.id.trim().toLowerCase();
+  if (cmd && typeof o.id === "string" && DRAW_ID.test(o.id.trim())) (cmd as DrawCmd | ScreenMark).id = o.id.trim().toLowerCase();
   return cmd;
 }
 
@@ -215,6 +215,14 @@ function parseDraw(o: Record<string, unknown>): Cmd | null {
   const dash = o.dash === true ? { dash: true as const } : {};
   switch (o.k) {
     case "screen": {
+      // A box around something on the screen (Tommy's log 2026-12-19: Wikipedia page) is drawn as a
+      // circle around it: the overlay draws circles and arrows only.
+      if ((o.shape === "rect" || o.shape === "box") && p.length === 4 && p.every(v => typeof v === "number" && Number.isFinite(v))) {
+        const [x, y, w, h] = p as number[];
+        const cx = x + w / 2, cy = y + h / 2, rw = Math.min(1000, Math.max(10, w * 1.25)), rh = Math.min(1000, Math.max(10, h * 1.35));
+        const nx = Math.min(Math.max(0, cx - rw / 2), 1000 - rw), ny = Math.min(Math.max(0, cy - rh / 2), 1000 - rh);
+        return { k: "screen", shape: "circle", p: [Math.round(nx), Math.round(ny), Math.round(rw), Math.round(rh)], c: color(o.c, "orange") };
+      }
       if (o.shape !== "circle" && o.shape !== "arrow") return null;
       if (p.length !== 4 || !p.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1000)) return null;
       const a = p as Area;

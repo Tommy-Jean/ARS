@@ -74,9 +74,9 @@ DRAW {"k":"arrow","p":[700,450,940,450],"c":"red"}
 MODEL Jet engine
 DRAW {"k":"scene3d","area":[20,20,960,560],"objects":[{"type":"tube","p":[0,0,0],"r":1.6,"inner":1.5,"h":7,"rot":[0,0,90],"opacity":0.25,"finish":"glass","c":"white"},{"type":"part","name":"fan","n":18,"r":1.4,"p":[-3,0,0],"rot":[0,0,90],"move":"spin","period":1,"t":"Fan","c":"white"},{"type":"part","name":"turbine","n":24,"r":1,"p":[1.6,0,0],"rot":[0,0,90],"move":"spin","period":1,"t":"Turbine"},{"type":"cylinder","p":[0,0,0],"r":0.9,"h":1.6,"rot":[0,0,90],"c":"red","t":"Combustor"},{"type":"flow","pts":[[-4,0.6,0],[0,0.4,0],[4,0.3,0]],"count":14,"period":2,"c":"blue"}]}
 SAY In the 3D model, the big fan at the front pulls the air in, and the turbine at the back spins it.
-SAY So: suck, squeeze, bang, blow. Bingpot.
+SAY So: suck, squeeze, bang, blow.
 
-Screen frames, if attached, show what the user is looking at, oldest first. The user's question comes first: use the screen only if it helps answer it. To point at something on their screen, DRAW {"k":"screen","shape":"circle","p":[x,y,w,h],"c":"orange"} or {"k":"screen","shape":"arrow","p":[x1,y1,x2,y2]} in 0-1000 coordinates of the whole screen (only with a current frame). When asked about what's on their screen (a page, a formula, a diagram), mark each thing on the screen as you talk about it AND draw the explanation in window 1, like any answer.
+Screen frames, if attached, show what the user is looking at, oldest first. The user's question comes first: use the screen only if it helps answer it. To point at something on their screen, DRAW {"k":"screen","shape":"circle","p":[x,y,w,h],"c":"orange","id":"def"} or {"k":"screen","shape":"arrow","p":[x1,y1,x2,y2],"id":"pic"} in 0-1000 coordinates of the whole screen (only with a current frame). With an "id", the mark appears when your SAY reaches {def}: put each mark before the SAY that talks about it, with its {id} in that SAY. When asked about what's on their screen (a page, a formula, a diagram), mark each thing on the screen as you talk about it AND draw the explanation in window 1, like any answer.
 
 SPOKEN QUESTIONS are transcribed by a small local speech recognizer and often have sound-alike mistakes ("are's" for ARS, "sign" for sine, missing words). Work out what the user most likely meant from the context and the screen, and answer that; only if it's really unclear, ask one short question.
 
@@ -164,7 +164,8 @@ export function buildRequest(a: BuildArgs): NeutralRequest {
   while (past.length && past[0].role !== "user") past = past.slice(1);
   const ctx = a.boardSlots?.length ? boardContext(a.boardSlots) : "";
   const messages: NeutralRequest["messages"] = [
-    ...past.map((t) => ({ role: t.role, content: t.text })),
+    // Old answers said "Bingpot!" (dropped 2026-12-19): don't let it copy them.
+    ...past.map((t) => ({ role: t.role, content: t.text.replace(/\s*\bBingpot\b[!.,]*/gi, "") })),
     { role: "user", content: `${ctx ? `${a.question}\n${ctx}` : a.question}\n${REMINDER}` },
     ...(a.continuation ?? []).map((t) => ({ role: t.role, content: t.text })),
   ];

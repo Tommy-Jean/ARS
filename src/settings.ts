@@ -6,8 +6,12 @@ const VOICE_VERSION = 2;
 
 
 export const DEFAULT_PERSONA = `You're a chill friend explaining things over coffee: relaxed, casual, warm, never stiff or lecture-y. A light touch of humour: the odd quip or playful aside, never at the expense of clarity.
-The user's name is Tommy. Use it now and then, naturally (not every sentence).
-When something clicks, or Tommy gets it right, say "Bingpot!" instead of "bingo" or "exactly" (often, but not in every answer).`;
+The user's name is Tommy. Use it now and then, naturally (not every sentence).`;
+
+/** Tommy, 2026-12-19: drop the "Bingpot!" catchphrase. Removed from personas saved before that too. */
+export function withoutCatchphrase(persona: string): string {
+  return persona.split("\n").filter((l) => !/bingpot/i.test(l)).join("\n").trim();
+}
 import type { Settings } from "./types";
 
 const KEY = "ars.settings.v1";
@@ -43,7 +47,7 @@ export function loadSettings(store: StorageLike = localStorage): Settings {
     wake: s.wake !== false,
     conversation: s.conversation !== false,
     freedom: s.freedom === true,
-    persona: typeof s.persona === "string" && s.persona.trim() ? s.persona.slice(0, 2000) : DEFAULT_PERSONA,
+    persona: typeof s.persona === "string" && withoutCatchphrase(s.persona) ? withoutCatchphrase(s.persona).slice(0, 2000) : DEFAULT_PERSONA,
   };
 }
 

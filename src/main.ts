@@ -19,7 +19,7 @@ import { Orb, type OrbMode } from "./orb";
 import { buildRequest, DEEPER_PROMPT, type Turn } from "./prompt";
 import { answerDiagnostics, runAnswer, type Answer, type StreamFn } from "./session";
 import { DEFAULT_PERSONA, loadSettings, discardLegacyKey, MODEL_ID, saveSettings } from "./settings";
-import { wantsScreen } from "./screen-context";
+import { refersToOpenedPage, wantsScreen } from "./screen-context";
 import { Speaker } from "./speaker";
 import { intentOf, isEcho, normalize, stripEcho } from "./intents";
 const normalizeWords = (t: string) => normalize(t).split(" ").filter(Boolean).length;
@@ -62,6 +62,10 @@ const keysSaved: Record<ProviderId, boolean> = { anthropic: false, openai: false
 const keyFor = (model: string) => keysSaved[providerOf(model)];
 let sharedFolders: string[] = [];
 let inflight: AbortController | null = null;
+/** 1 normally; more after the orb window crashed and reloaded in this run. */
+let orbStartCount = 1;
+/** When ARS last opened a page for Tommy (the next questions are probably about it). */
+let lastOpenedAt = -Infinity;
 let choreo: Choreographer | null = null;
 let gen = 0;
 /** When the person finished asking (end of speech, or Enter), for the speed timer. */
@@ -326,6 +330,48 @@ function openModelWindow(title: string): void {
     return prev;
   });
 }
+const DRAW_NOW = `[You explained that with voice only; your voice is still saying it. Now draw it in window 1 so Tommy sees what you are saying: KEEP if window 1 already shows this topic, otherwise TITLE <short title>. Then 2-4 DRAW lines (a diagram, a timeline as a left-to-right graph, a labelled sketch or a formula), each with an "id", using the same words you said so they can be circled. Only TITLE/KEEP and DRAW lines: no SAY.]`;
+
+/** Tommy, 2026-12-19: no more "Bingpot!" (old answers in the history still have it). */
+function dropCatchphrase(t: string): string {
+  return t.replace(/\s*\bBingpot\b[!.,]*/gi, "").trim();
+}
+
+/** Marks on Tommy's screen for the current answer. A mark with an id waits until the voice says
+ *  {id}, so it appears as ARS talks about that part (like the circles in its windows). */
+const screenMarks = { gen: -1, pending: new Map<string, ScreenMark>(), shown: [] as ScreenMark[] };
+function addScreenMarks(my: number, marks: ScreenMark[]): void {
+  if (screenMarks.gen !== my) { screenMarks.gen = my; screenMarks.pending.clear(); screenMarks.shown = []; }
+  let now = false;
+  for (const m of marks) {
+    if (m.id) screenMarks.pending.set(m.id, m);
+    else { screenMarks.shown.push(m); now = true; }
+  }
+  if (now) pushScreenMarks();
+}
+function pushScreenMarks(): void {
+  const shown = screenMarks.shown.slice(-6);
+  void showScreenMarks(shown).catch((e) => tlog("ERROR", `screen marks failed: ${(e as Error).message}`));
+}
+/** The voice said {id}: if it names a mark on the screen, show it now. */
+function revealScreenMark(id: string): boolean {
+  const m = screenMarks.pending.get(id.toLowerCase());
+  if (!m) return false;
+  screenMarks.pending.delete(id.toLowerCase());
+  screenMarks.shown.push(m);
+  tlog("point", `{${id}} → marked on your screen`);
+  pushScreenMarks();
+  return true;
+}
+/** The answer is complete: marks the voice will never name are shown anyway. */
+function revealUnnamedScreenMarks(my: number, raw: string): void {
+  if (screenMarks.gen !== my || !screenMarks.pending.size) return;
+  const named = new Set([...raw.matchAll(/\{([^}\s]+)\}/g)].map((m) => m[1].toLowerCase()));
+  let any = false;
+  for (const [id, m] of screenMarks.pending) if (!named.has(id)) { screenMarks.pending.delete(id); screenMarks.shown.push(m); any = true; }
+  if (any) pushScreenMarks();
+}
+
 /** "u" → "cycle/u": the drawing on a window that has a part with that id or that name. */
 function partOwner(id: string): string | null {
   const k = id.toLowerCase();
@@ -343,6 +389,7 @@ const pendingPoints = new Map<string, number>();
 /** ARS's speech reached "{id}": circle that drawing, in whichever window holds it. */
 function pointAtDrawing(id: string): void {
   if (!inApp()) return;
+  if (revealScreenMark(id)) return;
   // "flow/i" points at part i of the drawing called flow.
   if (!id.includes("/") && ![1, 2, 3].some((b) => boardIds[b as Box].has(id))) {
     // A part named on its own ({u} for the node "u" of the diagram "cycle"): find its drawing.
@@ -785,7 +832,7 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
       return current;
     });
   }
-  const useScreen = watching && wantsScreen(question);
+  const useScreen = watching && (wantsScreen(question) || (performance.now() - lastOpenedAt < 180_000 && refersToOpenedPage(question)));
   tlog("ask", `model ${model} · screen: ${useScreen ? "a screenshot goes with the question" : watching ? "watching, but this question doesn't need the screen" : "not watching (eye off)"} · windows open: ${windowSlots().map((w) => `${w.box}:"${w.title}"`).join(", ") || "none"}`);
   let responseComplete = false;
   const ctl = new AbortController();
@@ -824,8 +871,8 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
     (cmds, ms) => {
       if (my !== gen) return;
       const marks = cmds.filter((d): d is ScreenMark => d.k === "screen");
-      if (marks.length) tlog("screen", marks.length && useScreen && watching ? `${marks.length} mark(s) on your screen: ${JSON.stringify(marks.slice(0, 6))}` : `${marks.length} screen mark(s) dropped (no screenshot went with this question)`);
-      if (marks.length && useScreen && watching) void showScreenMarks(marks.slice(0, 6)).catch((e) => tlog("ERROR", `screen marks failed: ${(e as Error).message}`));
+      if (marks.length) tlog("screen", marks.length && useScreen && watching ? `${marks.length} mark(s) for your screen: ${JSON.stringify(marks.slice(0, 6))}` : `${marks.length} screen mark(s) dropped (no screenshot went with this question)`);
+      if (marks.length && useScreen && watching) addScreenMarks(my, marks);
       const drawings = cmds.filter((d) => d.k !== "screen");
       if (!drawings.length) return;
       ensureBoard();
@@ -870,6 +917,8 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
   let modelOpened = false;
   const answers: Answer[] = [];
   const continuation: Turn[] = [];
+  /** The answer explained with voice only: one more round asks for just the drawing (no speech). */
+  let rescuing = false;
   // "Pull up yesterday's calculus": the saved sessions go with this question only.
   const recall = !deep && wantsRecall(question) ? recallContext(sessions.all()) : null;
   const pointNote = pointedContext();
@@ -926,6 +975,7 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
           } else if (cmd.k === "open") {
             if (wantsSite(question)) {
               void openUrl(cmd.url).catch((e) => show((e as Error).message, "", true));
+              lastOpenedAt = performance.now();
               if (settings.freedom) logAct(localStorage, { what: "opened", target: cmd.url, ok: true });
             } else offerLink(cmd.url);
           } else if (cmd.k === "create" || cmd.k === "mkdir" || cmd.k === "change" || cmd.k === "delete") {
@@ -942,6 +992,8 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
             if (material && pageAsks.length < 2) pageAsks.push({ from: cmd.from, to: cmd.to });
           } else if (cmd.k === "list" || cmd.k === "read") {
             if (sharedFolders.length || settings.freedom) folderAsks.push({ k: cmd.k, path: cmd.path });
+          } else if (cmd.k === "say" && (rescuing || !(cmd.t = dropCatchphrase(cmd.t)))) {
+            // Nothing left to say (only "Bingpot!"), or the drawing-only round: no speech.
           } else if (cmd.k === "say") {
             if (!firstSpokenLine) {
               firstSpokenLine = true;
@@ -957,7 +1009,7 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
           }
           else {
             if (cmd.k !== "screen") { receivedVisual = true; nameIt(cmd as DrawCmd); }
-            c.draw(cmd as DrawCmd);
+            if (rescuing) c.drawNow(cmd as DrawCmd); else c.draw(cmd as DrawCmd);
           }
         },
       });
@@ -965,6 +1017,15 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
       tlog("answer", `round ${round + 1} received in ${secs(res.visual.totalMs)} · tokens in ${res.usage.input} (cached ${res.usage.cacheRead}) / out ${res.usage.output} · draws ${JSON.stringify(res.visual.kinds)} · rejected lines ${res.visual.rejectedLines}`);
       if (my !== gen) return;
       answers.push(res);
+      // Explained with voice only (Tommy's logs: page questions, follow-ups): ask for the drawing
+      // now, while the voice is still talking; it appears in window 1 as the sentences play.
+      const said = (res.raw.match(/^\s*SAY\b/gim) ?? []).length;
+      if (round === 0 && !deep && !receivedVisual && said >= 3 && !/^\s*QUIZ\b/im.test(res.raw) && !folderAsks.length && !pageAsks.length) {
+        rescuing = true;
+        tlog("answer", `${qTag}: explained with voice only; asking for the drawing now (the voice keeps going)`);
+        continuation.push({ role: "assistant", text: res.raw }, { role: "user", text: DRAW_NOW });
+        continue;
+      }
       if (!folderAsks.length && !pageAsks.length) break;
       statusEl.textContent = pageAsks.length ? `Reading ${material?.name ?? "your material"}…` : "Reading your shared folders…";
       const results: string[] = [];
@@ -987,6 +1048,7 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
     publishDiagnostics();
     tlog("answer", `${qTag} complete`, timeline());
     visualCheck(qTag, question, answers.map((a) => a.raw).join(""), useScreen);
+    revealUnnamedScreenMarks(my, answers.map((a) => a.raw).join(""));
     setDeeper(true);
     if (!speaker.speaking) {
       voiceEnded();
@@ -1675,7 +1737,7 @@ mic.onAsrState = (ok, detail) => {
   // Once per run, 20 s after the ears are ready (not in the CI self-test, which is never idle).
   void import("@tauri-apps/api/core")
     .then(({ invoke }) => invoke<boolean>("selftest_mode"))
-    .then((test) => { if (!test) window.setTimeout(() => void memoryProbe(), 20_000); })
+    .then((test) => { if (!test) window.setTimeout(() => void memoryProbe(), 5_000); })
     .catch(() => {});
 };
 
@@ -1684,32 +1746,67 @@ mic.onDebug = (m) => tlog("mic", m);
 /** Once per run, when ARS is idle: does the memory growth stop when the orb stops repainting, or
  *  when the microphone is closed? (Tommy's laptop: +3 GB every 30 s in the orb window's process.)
  *  The answer goes in the log as "memory probe" lines. */
-async function memoryProbe(): Promise<void> {
+/** Memory guard: when the orb window's process has grown by over 4 GB and ARS is idle, start it
+ *  afresh (Linux; the topic comes back by itself), instead of waiting for the system to kill it
+ *  in the middle of an answer. */
+function memoryGuard(): void {
   if (!inApp()) return;
+  let baseline: number | null = null;
+  window.setInterval(() => {
+    void import("@tauri-apps/api/core").then(async ({ invoke }) => {
+      const now = await invoke<number>("webview_memory_mb").catch(() => 0);
+      if (!now) return;
+      baseline ??= now;
+      const idle = orb.mode === "idle" && !speaker.speaking && !inflight && !mic.conversing && !mic.recording;
+      if (now - baseline > 4000 && idle && performance.now() > 60_000) {
+        tlog("memory", `the orb window's process grew to ${now} MB (from ${baseline} MB): restarting it now, while ARS is idle`);
+        await invoke("restart_orb_process").catch((e) => tlog("ERROR", `couldn't restart the orb process: ${e}`));
+      }
+    });
+  }, 10_000);
+}
+
+async function memoryProbe(): Promise<void> {
+  if (!inApp() || orbStartCount > 1) return; // once per run (not again after an orb restart)
   const { invoke } = await import("@tauri-apps/api/core");
   const mb = () => invoke<number>("webview_memory_mb").catch(() => 0);
   const idle = () => orb.mode === "idle" && !speaker.speaking && !inflight && !mic.conversing;
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   for (let i = 0; i < 120 && !idle(); i++) await wait(1000);
   if (!idle()) { tlog("memory", "probe skipped (ARS was busy)"); return; }
-  const phase = async (name: string, ms: number): Promise<string> => {
+  show("Checking memory use for the test log (about 90 s)…", "please stay quiet until it says done");
+  const phase = async (name: string, ms = 15_000): Promise<string> => {
     const a = await mb();
     await wait(ms);
     const b = await mb();
     return `${name}: ${b - a >= 0 ? "+" : ""}${b - a} MB in ${ms / 1000} s (now ${b} MB)`;
   };
   const results: string[] = [];
-  results.push(await phase("everything running", 15_000));
+  const busy = () => !idle();
+  const end = (early: boolean) => {
+    tlog("memory", `probe · ${results.join(" · ")}${early ? " · stopped early (ARS got busy)" : ""}`);
+    show(early ? "Memory check stopped (you asked something)." : "Memory check done.", "");
+    hideSoon();
+  };
+  results.push(await phase("everything running"));
   orb.paused = true;
-  results.push(await phase("orb animation stopped", 15_000));
+  results.push(await phase("orb animation stopped"));
   orb.paused = false;
-  if (!idle()) { tlog("memory", `probe · ${results.join(" · ")} · stopped early (ARS got busy)`); return; }
-  const micWasOn = settings.wake;
+  if (busy()) return end(true);
+  await speaker.suspendOutput().catch(() => {});
+  results.push(await phase(speaker.outputOpen ? "sound output paused" : "sound output (not open yet)"));
+  await speaker.resumeOutput().catch(() => {});
+  if (busy()) return end(true);
+  const wake = mic.wakeEnabled;
+  mic.wakeEnabled = false;
+  results.push(await phase("microphone open, speech recognition not used"));
+  mic.wakeEnabled = wake;
+  if (busy()) return end(true);
   mic.stop();
-  results.push(await phase("microphone closed", 15_000));
-  if (micWasOn) await startMic();
-  results.push(await phase("everything running again", 15_000));
-  tlog("memory", `probe · ${results.join(" · ")}`);
+  results.push(await phase("microphone closed"));
+  if (settings.wake) await startMic();
+  results.push(await phase("everything running again"));
+  end(false);
 }
 
 void (async () => {
@@ -1720,6 +1817,8 @@ void (async () => {
   // what was on the windows. Bring back the topic it was on (windows + conversation) instead of
   // starting blank; otherwise close windows this orb doesn't know.
   const starts = inApp() ? await import("@tauri-apps/api/core").then(({ invoke }) => invoke<number>("orb_starts")).catch(() => 1) : 1;
+  orbStartCount = starts;
+  memoryGuard();
   const lastTopic = sessions.all().at(-1);
   await hideBoard().catch(() => {});
   if (starts > 1 && lastTopic && Date.now() - lastTopic.updatedAt < 20 * 60_000) {

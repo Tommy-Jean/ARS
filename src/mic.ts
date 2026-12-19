@@ -176,6 +176,11 @@ export class Mic {
     return text.trim() || null;
   }
 
+  /** Someone may be talking right now (a recording is open). */
+  get recording(): boolean {
+    return this.mode === "question" || this.wakeSeg.active || this.convSeg.active;
+  }
+
   /** Stop recording now and use what was said so far. */
   endQuestion(): void {
     if (this.question) this.finishQuestion(this.qSeg.flush());

@@ -102,6 +102,12 @@ export class Choreographer {
     } else seg.draws.push(cmd);
   }
 
+  /** Draw right away, whatever sentence is playing (drawings that arrive after the speech). */
+  drawNow(cmd: DrawCmd, ms = 1800): void {
+    if (this.stopped) return;
+    this.onBatch([cmd], ms);
+  }
+
   /** A new page, a zoom into a sub-concept box, or back: it happens just before the next sentence is spoken. */
   scene(cmd: SceneCmd): void {
     if (this.stopped) return;
