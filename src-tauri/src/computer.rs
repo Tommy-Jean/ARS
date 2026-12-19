@@ -30,6 +30,10 @@ pub fn expand(raw: &str) -> Result<PathBuf, String> {
     if raw.is_empty() || raw.len() > 1000 || raw.chars().any(|c| c.is_control()) {
         return Err("That isn't a valid path.".into());
     }
+    // Checked on the text itself: Windows long paths (\\?\...) don't treat ".." as "go up".
+    if raw.split(['/', '\\']).any(|seg| seg.trim() == "..") {
+        return Err("No .. in paths, please.".into());
+    }
     let p = if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
         home().ok_or("No home folder found.")?.join(raw[1..].trim_start_matches(['/', '\\']))
     } else {
