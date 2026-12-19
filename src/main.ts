@@ -21,7 +21,7 @@ import { answerDiagnostics, runAnswer, type Answer, type StreamFn } from "./sess
 import { DEFAULT_PERSONA, loadSettings, discardLegacyKey, MODEL_ID, saveSettings } from "./settings";
 import { wantsScreen } from "./screen-context";
 import { Speaker } from "./speaker";
-import { intentOf, isEcho, normalize } from "./intents";
+import { intentOf, isEcho, normalize, stripEcho } from "./intents";
 const normalizeWords = (t: string) => normalize(t).split(" ").filter(Boolean).length;
 import { loadMaterial, materialContext, pagesText, type Material } from "./material";
 import { ENGINES, engineById } from "./tts-engines";
@@ -29,6 +29,13 @@ import { addEntry, formatLog, loadLog, verdict, type SpeedEntry } from "./speedl
 import { costReport, recordAnswer } from "./cost";
 import { recallContext, Sessions, wantsRecall, type Session } from "./sessions";
 import type { Mode } from "./types";
+import { initTestLog, openLogsFolder, secs, setTestLogs, startTestLog, testLogsOn, tlog, tlogNow } from "./testlog";
+
+initTestLog("orb");
+const pageStart = performance.now();
+/** Questions asked in this run (numbers the log's pictures: q01-window-1.png …). */
+let questionNo = 0;
+let logPath: string | null = null;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const root = $("root");
@@ -126,6 +133,12 @@ function noteDrawn(box: Box, cmds: DrawCmd[]): void {
     else if (c.id) { for (const b of [1, 2, 3] as Box[]) boardIds[b].delete(c.id); boardIds[box].add(c.id); }
   }
   for (const c of cmds) if (c.k !== "screen") boardContent[box].push(describeDraw(c));
+  // The voice got to "{fan}" a moment before the fan was handed to its window: circle it now.
+  for (const c of cmds) if (c.k !== "erase" && c.id && pendingPoints.has(c.id)) {
+    const until = pendingPoints.get(c.id)!;
+    pendingPoints.delete(c.id);
+    if (performance.now() < until) window.setTimeout(() => pointAtDrawing(c.id!), 120);
+  }
   boardContent[box] = boardContent[box].slice(-12);
 }
 const windowSlots = () => router.slots().map((s) => ({ ...s, content: boardContent[s.box].join("; ").slice(0, 600) }));
@@ -157,6 +170,7 @@ function toBox(event: string, payload?: unknown): void {
   });
 }
 function applyBox(a: BoxAction): void {
+  tlog("window", a.reset !== undefined ? `window ${a.box}: new page "${a.reset}"` : `window ${a.box}: keep drawing on it`);
   if (a.reset !== undefined) {
     sessions.resetBoard(liveSession, a.box, a.reset);
     // Now, not later in the chain: drawings noted right after this belong to the fresh page.
@@ -178,6 +192,7 @@ function applyBox(a: BoxAction): void {
 if (inApp()) {
   void onEvent<string>("ars:board-closed", (e) => {
     const n = e.payload === "board-2" ? 2 : e.payload === "board-3" ? 3 : 1;
+    tlog("window", `window ${n} closed with its ✕ (${n === 1 ? "all windows forgotten" : "its drawings forgotten"})`);
     router.closed(n as Box);
     if (n === 1) boardContent[1] = boardContent[2] = boardContent[3] = [];
     else boardContent[n as Box] = [];
@@ -185,8 +200,38 @@ if (inApp()) {
   });
 }
 
+// A window's web content crashed (Linux: WebKitWebProcess, e.g. in the graphics driver). Rust
+// reloaded it; treat it as closed so the next answer opens it fresh, and say what happened.
+if (inApp()) {
+  void onEvent<string>("ars:window-crashed", async (e) => {
+    const label = e.payload;
+    readyBoards.delete(label);
+    tlogNow("CRASH", `window "${label}" crashed and was reloaded`);
+    if (!label.startsWith("board")) return;
+    // From now on, 3D is drawn the simple way (no antialiasing, 1x pixels): easier on the graphics driver.
+    try { if (localStorage.getItem("ars.safe3d") !== "1") { localStorage.setItem("ars.safe3d", "1"); tlog("3d", "switched 3D to safe mode after this crash"); } } catch { /* storage full */ }
+    const n = (label === "board-2" ? 2 : label === "board-3" ? 3 : 1) as Box;
+    router.closed(n);
+    if (n === 1) for (const b of [1, 2, 3] as Box[]) { boardContent[b] = []; boardIds[b].clear(); }
+    else { boardContent[n] = []; boardIds[n].clear(); }
+    boxChain = boxChain.then((l) => (n === 1 || l === label ? "board" : l));
+    try {
+      const { Window } = await import("@tauri-apps/api/window");
+      await (await Window.getByLabel(label))?.hide();
+    } catch { /* it's reloaded; the next answer reuses it */ }
+    show(`Window ${n} crashed (its graphics, most likely the 3D model) and I reset it.`, "the details are in the test log · ask again to redraw it", true);
+    hideSoon(8000);
+  });
+}
+/** Every open window saves a picture of itself into the test log (end of an answer). */
+function snapshotBoards(tag: string): void {
+  if (!inApp() || !testLogsOn()) return;
+  for (const slot of router.slots()) void emitTo(LABEL[slot.box], "board:snapshot", { tag: `${tag}-window-${slot.box}` }).catch(() => {});
+}
+
 /** Window 2 opens beside window 1 right away for the 3D model; window 1 keeps its place. */
 function openModelWindow(title: string): void {
+  tlog("window", `window 2 (3D model) opens: "${title}"`);
   sessions.resetBoard(liveSession, 2, title);
   if (!inApp()) return;
   router.side(title);
@@ -200,11 +245,21 @@ function openModelWindow(title: string): void {
     return prev;
   });
 }
+/** Names the voice reached before their drawing existed (the SAY comes before its DRAW): id -> deadline. */
+const pendingPoints = new Map<string, number>();
 /** ARS's speech reached "{id}": circle that drawing, in whichever window holds it. */
 function pointAtDrawing(id: string): void {
   if (!inApp()) return;
   const box = ([1, 2, 3] as Box[]).find((b) => boardIds[b].has(id));
-  if (!box) return;
+  if (!box) {
+    // Its drawing may be on its way (the SAY comes before its DRAW): circle it when it arrives.
+    pendingPoints.set(id, performance.now() + 4000);
+    // Not a drawing's name: maybe a part of a 3D model ({Piston}). Each open window checks its 3D names.
+    tlog("point", `{${id}}: no drawing has that name; asking the open windows for a 3D part called that (drawing names: ${([1, 2, 3] as Box[]).map((b) => `${b}:[${[...boardIds[b]].join(",")}]`).join(" ")})`);
+    for (const slot of router.slots()) void emitTo(LABEL[slot.box], "board:point", { id, part: true }).catch(() => {});
+    return;
+  }
+  tlog("point", `{${id}} → circle it in window ${box}`);
   void emitTo(LABEL[box], "board:point", { id }).catch(() => {});
 }
 
@@ -224,6 +279,7 @@ function pointedContext(): string {
 
 /** A 3D model drawing: straight to window 2, as soon as it arrives (not timed to speech). */
 function drawInModelWindow(cmd: DrawCmd): void {
+  tlog("draw", `window 2 ← ${describeDraw(cmd)}`);
   if (!inApp()) return;
   noteDrawn(2, [cmd]);
   boxChain = boxChain.then(async (prev) => {
@@ -291,27 +347,54 @@ const recentSpoken: string[] = [];
 /** The SAY lines of the last answer, with their {id} markers, for "say that again". */
 let lastSays: string[] = [];
 let tailTimer = 0;
-const CONVERSATION_TAIL_MS = 4000;
+// 4 s was too short to start a follow-up (Tommy, 2026-12-19: "it says listening for reply but doesn't listen").
+const CONVERSATION_TAIL_MS = 8000;
 
 function conversationOn(): boolean {
   return settings.conversation !== false && mic.running && mic.recognizerReady;
 }
 /** ARS starts answering: keep listening the whole time (strictly, since its own voice is playing). */
 function beginConversation(): void {
-  if (!conversationOn()) return;
+  if (!conversationOn()) {
+    tlog("listen", `conversation mode not active (setting ${settings.conversation !== false ? "on" : "off"}, mic ${mic.running ? "open" : "closed"}, ears ${mic.recognizerReady ? "ready" : "not ready"})`);
+    return;
+  }
   clearTimeout(tailTimer);
   mic.strict = true;
   if (!mic.conversing) mic.startConversation(heard);
 }
 /** ARS finished: keep listening ~4 s for a follow-up, then back to "Hey ARS". */
 function conversationTail(): void {
-  if (!mic.conversing) return;
+  if (!mic.conversing) {
+    // Conversation mode wasn't running (ears not ready, mic closed, or switched off): don't claim to listen.
+    tlog("listen", "answer finished; not listening for a follow-up (conversation mode not running)");
+    return;
+  }
   mic.strict = false;
+  // Start clean: the last stretch of ARS's own voice must not be glued to what Tommy says next.
+  mic.restartConversation();
   clearTimeout(tailTimer);
-  statusEl.textContent = "listening for a follow-up…";
+  setOrb("listening");
+  show(caption.textContent ?? "", `listening for a follow-up (${CONVERSATION_TAIL_MS / 1000} s)…`);
+  tlog("listen", `answer finished: listening ${CONVERSATION_TAIL_MS / 1000} s for a follow-up`);
   tailTimer = window.setTimeout(() => {
-    if (!speaker.speaking && !inflight && !speaker.paused && !listening) mic.stopConversation();
+    if (!speaker.speaking && !inflight && !speaker.paused && !listening) {
+      if (mic.hearing) {
+        // Tommy is mid-sentence: wait for it.
+        tlog("listen", "follow-up window ended while you were speaking: waiting for the sentence to finish");
+        tailTimer = window.setTimeout(() => conversationTailEnd(), 6000);
+        return;
+      }
+      conversationTailEnd();
+    }
   }, CONVERSATION_TAIL_MS);
+}
+function conversationTailEnd(): void {
+  if (speaker.speaking || inflight || speaker.paused || listening) return;
+  mic.stopConversation();
+  tlog("listen", "follow-up window closed (nothing heard): back to “Hey ARS”");
+  if (orb.mode === "listening") setOrb("idle");
+  if (!bubble.hidden) { statusEl.textContent = settings.wake ? "say “Hey ARS” or click me to ask again" : "click me to ask again"; hideSoon(3000); }
 }
 function endConversation(): void {
   clearTimeout(tailTimer);
@@ -320,15 +403,23 @@ function endConversation(): void {
 
 /** Something was said while ARS talked or just after: pause, go on, stop, repeat, clear, or a new question. */
 function heard(text: string): void {
-  if (listening) return;
+  if (listening) { tlog("heard", `"${text}" → ignored (already recording a question)`); return; }
   const intent = intentOf(text);
   const control = intent === "pause" || intent === "resume" || intent === "stop";
   // Its own voice coming back through the mic (this answer's sentences, said or about to be said).
   const own = [...recentSpoken, ...lastSays.map((l) => splitMarkers(l).text), ...fillerPhrases()];
-  if (!control && (speaker.speaking || inflight) && !speaker.paused && isEcho(text, own)) return;
+  const talking = speaker.speaking || !!inflight;
+  if (!control && talking && !speaker.paused && isEcho(text, own)) {
+    const mine = stripEcho(text, own);
+    if (!mine) { tlog("heard", `"${text}" → ignored: ARS's own voice coming back through the mic`); return; }
+    tlog("heard", `"${text}" → ARS's voice plus yours: keeping "${mine}"`);
+    text = mine;
+    return heard(text);
+  }
   // While it talks, a new question needs a few clear words (not a stray phrase from the speakers).
-  if (intent === "ask" && speaker.speaking && !speaker.paused && normalizeWords(text) < 3) return;
-  if (intent === "noise") return;
+  if (intent === "ask" && speaker.speaking && !speaker.paused && normalizeWords(text) < 3) { tlog("heard", `"${text}" → ignored: under 3 words while ARS talks`); return; }
+  if (intent === "noise") { tlog("heard", `"${text}" → ignored: noise`); return; }
+  tlog("heard", `"${text}" → ${intent}${talking ? " (while ARS was talking)" : " (follow-up)"}`);
   clearTimeout(tailTimer);
   if (intent === "pause") {
     if (!speaker.speaking && !inflight) return;
@@ -535,6 +626,9 @@ async function ask(question: string, deep = false): Promise<void> {
   latestAudit = "";
   linkBtn.hidden = true;
   lastSays = [];
+  questionNo++;
+  const qTag = `q${String(questionNo).padStart(2, "0")}`;
+  tlogNow("QUESTION", `${qTag} ${deep ? "(go deeper) " : ""}"${question}"`);
   beginConversation();
   const my = gen;
   // The speed timer starts when the person finished asking.
@@ -574,6 +668,8 @@ async function ask(question: string, deep = false): Promise<void> {
     timer.voiceEnd = since();
     addEntry(speedEntry()!);
     publishDiagnostics();
+    tlog("speed", `${qTag} voice finished`, timeline());
+    snapshotBoards(qTag);
   }
   function publishDiagnostics(): void {
     if (my !== gen || !diagnosticResult) return;
@@ -586,6 +682,7 @@ async function ask(question: string, deep = false): Promise<void> {
     });
   }
   const useScreen = watching && wantsScreen(question);
+  tlog("ask", `model ${model} · screen: ${useScreen ? "a screenshot goes with the question" : watching ? "watching, but this question doesn't need the screen" : "not watching (eye off)"} · windows open: ${windowSlots().map((w) => `${w.box}:"${w.title}"`).join(", ") || "none"}`);
   let responseComplete = false;
   const ctl = new AbortController();
   inflight = ctl;
@@ -622,10 +719,12 @@ async function ask(question: string, deep = false): Promise<void> {
     (cmds, ms) => {
       if (my !== gen) return;
       const marks = cmds.filter((d): d is ScreenMark => d.k === "screen");
-      if (marks.length && useScreen && watching) void showScreenMarks(marks.slice(0, 6)).catch(() => {});
+      if (marks.length) tlog("screen", marks.length && useScreen && watching ? `${marks.length} mark(s) on your screen: ${JSON.stringify(marks.slice(0, 6))}` : `${marks.length} screen mark(s) dropped (no screenshot went with this question)`);
+      if (marks.length && useScreen && watching) void showScreenMarks(marks.slice(0, 6)).catch((e) => tlog("ERROR", `screen marks failed: ${(e as Error).message}`));
       const drawings = cmds.filter((d) => d.k !== "screen");
       if (!drawings.length) return;
       ensureBoard();
+      tlog("draw", `+${secs(since())} window ${router.current} ← ${drawings.map(describeDraw).join(" | ")} (over ${Math.round(ms)} ms)`);
       noteDrawn(router.current, drawings);
       if (timer.window1 === null) timer.window1 = since();
       toBox("board:play", { cmds: drawings, ms });
@@ -644,6 +743,7 @@ async function ask(question: string, deep = false): Promise<void> {
         publishDiagnostics();
       }
       setOrb("speaking");
+      tlog("say", `+${secs(since())} speaking: "${text}"`);
       show(text, speaker.captionsOnly ? "natural voice temporarily unavailable · captions" : deep ? "going deeper" : receivedVisual ? "explaining" : "answering");
     },
     () => {
@@ -660,6 +760,8 @@ async function ask(question: string, deep = false): Promise<void> {
 
   let first = true;
   let inModel = false;
+  /** Window 2 was opened for a 3D model during this answer. */
+  let modelOpened = false;
   const answers: Answer[] = [];
   const continuation: Turn[] = [];
   // "Pull up yesterday's calculus": the saved sessions go with this question only.
@@ -667,6 +769,7 @@ async function ask(question: string, deep = false): Promise<void> {
   const pointNote = pointedContext();
   const asked = [question, pointNote, recall?.text, material ? materialContext(material) : ""].filter(Boolean).join("\n");
   const request0 = buildRequest({ question: asked, history: memory.history(), settings, deep, notes: memory.notes(), boardSlots, folders: sharedFolders, freedom: settings.freedom });
+  tlog("ask", `request: ${JSON.stringify(request0).length} characters (history ${memory.history().length} turns, notes ${memory.notes().length})`, asked !== question ? `context sent with the question:\n${asked.slice(question.length).trim()}` : undefined);
   try {
     // One round normally. If the answer asks to LIST/READ shared folders, ARS reads them
     // and asks again with the results (at most 3 rounds).
@@ -679,6 +782,7 @@ async function ask(question: string, deep = false): Promise<void> {
         frames: useScreen && round === 0,
         stream: streamFn,
         signal: ctl.signal,
+        onLine: (line, ok, ms) => tlog("model", `+${secs(ms)} ${ok ? "" : "REJECTED "}${line.length > 2500 ? line.slice(0, 2500) + ` …(${line.length} chars)` : line}`),
         onCmd: (cmd) => {
           if (my !== gen) return;
           if (first) {
@@ -686,14 +790,24 @@ async function ask(question: string, deep = false): Promise<void> {
             toBox("board:status", { text: "explaining", kind: "live" });
           }
           // MODEL opens window 2; the drawings right after it go there at once.
-          if (inModel && !isScene(cmd) && !isAction(cmd) && !["title", "keep", "say", "note"].includes(cmd.k)) {
-            if (cmd.k !== "screen") {
-              receivedVisual = true;
-              if (timer.model === null) timer.model = since();
-              drawInModelWindow(cmd as DrawCmd);
-            }
+          const drawing = !isScene(cmd) && !isAction(cmd) && !["title", "keep", "say", "note", "model", "screen"].includes(cmd.k);
+          const is3d = cmd.k === "scene3d" || cmd.k === "sim";
+          // A 3D model always belongs in window 2 once this answer opened it, even with SAY lines in
+          // between (that used to send it to window 1, wiping its drawing and leaving window 2 empty).
+          // And a 3D model must never wipe a window that holds a 2D explanation: it gets window 2.
+          if (drawing && !inModel && is3d && !modelOpened && boardContent[router.current].some((d) => !/^3D model|simulation$/.test(d))) {
+            tlog("window", `3D model would have replaced the drawing in window ${router.current}: it goes to window 2 instead`);
+            ensureBoard();
+            openModelWindow(pendingTitle ?? `3D: ${router.slots().find((x) => x.active)?.title ?? "model"}`);
+            modelOpened = true;
+          }
+          if (drawing && (inModel || (is3d && modelOpened))) {
+            receivedVisual = true;
+            if (timer.model === null) timer.model = since();
+            drawInModelWindow(cmd as DrawCmd);
             return;
           }
+          if (cmd.k === "screen" && inModel) return;
           inModel = false;
           if (cmd.k === "keep") return;
           if (cmd.k === "title") {
@@ -702,6 +816,7 @@ async function ask(question: string, deep = false): Promise<void> {
             ensureBoard();
             openModelWindow(cmd.t);
             inModel = true;
+            modelOpened = true;
           } else if (cmd.k === "open") {
             if (wantsSite(question)) {
               void openUrl(cmd.url).catch((e) => show((e as Error).message, "", true));
@@ -737,6 +852,7 @@ async function ask(question: string, deep = false): Promise<void> {
         },
       });
       recordAnswer(localStorage, request.model, res);
+      tlog("answer", `round ${round + 1} received in ${secs(res.visual.totalMs)} · tokens in ${res.usage.input} (cached ${res.usage.cacheRead}) / out ${res.usage.output} · draws ${JSON.stringify(res.visual.kinds)} · rejected lines ${res.visual.rejectedLines}`);
       if (my !== gen) return;
       answers.push(res);
       if (!folderAsks.length && !pageAsks.length) break;
@@ -759,6 +875,7 @@ async function ask(question: string, deep = false): Promise<void> {
     toBox("board:status", { text: t, kind: "done" });
     diagnosticResult = { answers, model: request0.model, effort: deep ? "deep" : "fast, no thinking" };
     publishDiagnostics();
+    tlog("answer", `${qTag} complete`, timeline());
     setDeeper(true);
     if (!speaker.speaking) {
       voiceEnded();
@@ -768,7 +885,8 @@ async function ask(question: string, deep = false): Promise<void> {
       conversationTail();
     }
   } catch (e) {
-    if (my !== gen || (e as Error).name === "AbortError") return;
+    if (my !== gen || (e as Error).name === "AbortError") { tlog("answer", `${qTag} cancelled`); return; }
+    tlogNow("ERROR", `${qTag} failed: ${(e as Error).message}`, (e as Error).stack);
     c.stop();
     void clearScreenMarks().catch(() => {});
     setOrb("error");
@@ -807,10 +925,12 @@ async function talk(): Promise<void> {
   listening = true;
   setOrb("listening");
   show("Listening…", watching ? "watching your screen" : "");
+  tlog("listen", `recording a question (local recognizer ${mic.recognizerReady ? "ready" : "not ready: using the webview's"})`);
   try {
     const text = await mic.listenQuestion();
     listening = false;
     askedAt = performance.now();
+    tlog("heard", text ? `question: "${text}" (transcribed in ${mic.stats.lastMs ?? "?"} ms)` : "nothing heard (8 s of silence, or it couldn't be transcribed)");
     if (!text) {
       setOrb("idle");
       show("I didn't catch that.", "click the orb or say “Hey ARS” to try again");
@@ -828,6 +948,7 @@ async function talk(): Promise<void> {
 
 mic.onWake = (rest) => {
   if (listening || mic.conversing) return;
+  tlog("heard", `wake word${rest ? `, then "${rest}"` : ""}`);
   void ensureWatching();
   if (rest.split(/\s+/).filter(Boolean).length >= 3) { askedAt = performance.now(); void ask(rest); } // "Hey ARS, what is…" in one go
   else void talk();
@@ -1037,6 +1158,8 @@ function openSettings(message?: string): void {
   $<HTMLInputElement>("wake").checked = settings.wake;
   $<HTMLInputElement>("conversation").checked = settings.conversation !== false;
   $<HTMLInputElement>("freedom").checked = settings.freedom === true;
+  $<HTMLInputElement>("test-logs").checked = testLogsOn();
+  $("logs-path").textContent = logPath ? `This run's log: ${logPath}` : testLogsOn() ? "Test logs start with the next run of ARS." : "Test logs are off.";
   $<HTMLTextAreaElement>("persona").value = settings.persona;
   engineSel.value = engineById(settings.voiceEngine).id;
   fillVoices(engineById(settings.voiceEngine).id, settings.voice);
@@ -1085,6 +1208,7 @@ for (const p of ["anthropic", "openai"] as ProviderId[]) {
 }
 settingsForm.addEventListener("submit", async (e) => {
   e.preventDefault();
+  setTestLogs($<HTMLInputElement>("test-logs").checked);
   for (const p of ["anthropic", "openai"] as ProviderId[]) {
     const newKey = keyUi[p].input.value.trim();
     if (!newKey) continue;
@@ -1262,6 +1386,20 @@ async function lessonTest(invoke: <T>(cmd: string, args?: Record<string, unknown
     out.push(`lesson: saved sessions ${sessions.all().length}, last "${sessions.all().at(-1)?.title}" with ${sessions.all().at(-1)?.boards.map((b) => `${b.box}:${b.cmds.length}`).join(" ")}`);
     await note("lesson 1: listing windows");
     out.push(await invoke<string>("selftest_windows"));
+    // Tommy, 2026-12-19: closing the 3D window and asking for the model again wiped window 1's
+    // drawing (a SAY between MODEL and the DRAW sent the model to window 1) and left window 2 empty.
+    await note("lesson 1b: the 3D model again");
+    await emit("ars:board-closed", "board-2");
+    await sleep(300);
+    const again = async (lines: string[], q: string) => {
+      streamFn = async (_b, _f, on) => { for (const l of lines) { on({ t: "text", s: l + "\n" }); await sleep(40); } on({ t: "done" }); };
+      await ask(q);
+      for (let i = 0; i < 60 && (speaker.speaking || inflight); i++) await sleep(500);
+    };
+    const model = (id: string) => `DRAW {"k":"scene3d","id":"${id}","area":[20,20,960,560],"objects":[{"type":"part","name":"piston","p":[0,0,0],"t":"Piston"},{"type":"part","name":"crankshaft","p":[0,-1.5,0],"t":"Crankshaft"}]}`;
+    await again(["KEEP", "MODEL Jet engine", "SAY Here it is again.", model("model2"), "SAY {piston}The piston moves."], "self-test: show the 3D model again");
+    await again(["KEEP", "SAY More detail coming.", model("model3")], "self-test: more detail on the 3D model");
+    out.push(`lesson: 3D again ${([1, 2, 3] as Box[]).map((b) => `${b}=[${[...boardIds[b]].join(",")}]`).join(" ")}`);
     const t1 = performance.now();
     await note("replay: starting");
     replay();
@@ -1307,6 +1445,13 @@ $("voice-check").addEventListener("click", async () => {
   out.textContent = await voiceCheck();
 });
 
+$("open-logs").addEventListener("click", () => {
+  void openLogsFolder().catch((err) => {
+    const out = $("check-out");
+    out.hidden = false;
+    out.textContent = `Couldn't open the folder (${(err as Error).message ?? err}). The logs are in ${logPath ?? "the ARS-logs folder in your home folder"}.`;
+  });
+});
 $("activity").addEventListener("click", () => {
   const out = $("check-out");
   out.hidden = false;
@@ -1379,6 +1524,7 @@ speaker.onState = (s, detail) => {
     return;
   }
   voiceReady = true;
+  tlog("start", `voice ${s}${detail ? ` (${detail})` : ""} after ${secs(performance.now() - pageStart)}`);
   if (s === "ready") void speaker.prepareFillers(fillerPhrases());
   if (s === "fallback") show(`The natural voice couldn't load (${detail}). Captions and drawings will continue.`, "", true);
   readyCheck();
@@ -1389,6 +1535,7 @@ mic.onAsrProgress = (pct) => {
 };
 mic.onAsrState = (ok, detail) => {
   earsReady = true;
+  tlog("start", `ears (speech recognition) ${ok ? "ready" : `FAILED: ${detail}`} after ${secs(performance.now() - pageStart)}${mic.stats.loadMs ? ` (model load ${mic.stats.loadMs} ms)` : ""}`);
   if (!ok) {
     show(`Local speech recognition couldn't start (${detail}). “Hey ARS” is off; right-click the orb to type.`, "", true);
     mic.wakeEnabled = false;
@@ -1396,7 +1543,11 @@ mic.onAsrState = (ok, detail) => {
   readyCheck();
 };
 
+mic.onDebug = (m) => tlog("mic", m);
+
 void (async () => {
+  logPath = await startTestLog();
+  tlog("start", `ARS started · ${navigator.userAgent} · screen ${screen.width}x${screen.height} @${window.devicePixelRatio}x · model ${settings.fastModel} (deep ${settings.deepModel}) · voice ${settings.voiceEngine}/${settings.voice} · wake ${settings.wake ? "on" : "off"} · conversation ${settings.conversation !== false ? "on" : "off"} · computer freedom ${settings.freedom ? "on" : "off"}`);
   setOrb("loading");
   speaker.load();
   mic.loadRecognizer();

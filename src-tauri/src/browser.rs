@@ -36,6 +36,23 @@ pub fn open(raw: &str) -> Result<(), String> {
         .map_err(|_| "Couldn't open your browser (xdg-open is missing).".to_string())
 }
 
+/// Show ARS's own test-logs folder in the file manager. The path is made in Rust
+/// (testlog::root), never taken from the webview.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn open_logs_folder(dir: &std::path::Path) -> Result<(), String> {
+    let program = if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
+    #[cfg(windows)]
+    let launch = std::process::Command::new("explorer.exe").arg(dir).spawn();
+    #[cfg(target_os = "linux")]
+    let launch = std::process::Command::new("xdg-open").arg(dir).spawn();
+    launch.map(|_| ()).map_err(|_| format!("Couldn't open the folder ({program})."))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn open_logs_folder(_dir: &std::path::Path) -> Result<(), String> {
+    Err("Opening folders isn't supported on this system.".into())
+}
+
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn open(raw: &str) -> Result<(), String> {
     check_url(raw)?;

@@ -1,4 +1,5 @@
 // Offline, deterministic teaching simulations: no model-generated JavaScript or asset URLs.
+import { giveBackRenderer, takeRenderer } from "./scene3d";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { ENGINE_PHASES, type EnginePhase, type SimulationCmd } from "./protocol";
@@ -184,9 +185,7 @@ export class Simulation3D {
   private last=performance.now();
   constructor(cmd:SimulationCmd) {
     this.el.dataset.preset=cmd.preset;
-    this.renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
-    this.renderer.setPixelRatio(Math.min(1.5,window.devicePixelRatio||1));
-    this.renderer.outputColorSpace=THREE.SRGBColorSpace;
+    this.renderer=takeRenderer();
     this.renderer.toneMapping=THREE.ACESFilmicToneMapping;this.renderer.toneMappingExposure=1.35;
     this.view.append(this.renderer.domElement,el("div","sim-orbit","Drag to rotate · Scroll to zoom"));
     this.side.append(this.title,this.action,this.valves,this.detail);
@@ -254,6 +253,6 @@ export class Simulation3D {
   }
   dispose(){cancelAnimationFrame(this.raf);this.controls.dispose();
     this.scene.traverse(obj=>{const m=obj as THREE.Mesh;m.geometry?.dispose();for(const mat of Array.isArray(m.material)?m.material:m.material?[m.material]:[]){(mat as THREE.MeshStandardMaterial).map?.dispose();mat.dispose();}});
-    this.renderer.dispose();this.renderer.forceContextLoss();this.el.remove();
+    giveBackRenderer(this.renderer);this.el.remove();
   }
 }

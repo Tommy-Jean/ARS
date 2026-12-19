@@ -1,4 +1,6 @@
 // Guard: ARS reads files only in the folders Tommy shares in Settings (read-only, folders.rs),
+// Test logs (Tommy, 2026-12-19: "record logs of each attempt"): testlog.rs writes only inside
+// <home>/ARS-logs, with file names it makes itself, and reads only that folder and /var/crash.
 // unless he switches on "Computer freedom" (Tommy's list, 2026-12-18): then computer.rs may read
 // his own folders and create NEW files there, and change or delete (to the Trash) only after he
 // clicks Allow. Nothing else writes. It starts no programs except the default browser (browser.rs).
@@ -31,11 +33,11 @@ const FS_READ = [/std::fs/, /tokio::fs/, /\bFile::open/, /read_dir/];
 for (const f of rust) {
   const src = read(`src-tauri/src/${f}`).split("#[cfg(test)]")[0];
   // Reading is allowed only in folders.rs (shared folders) and computer.rs (computer freedom).
-  if (f !== "folders.rs" && f !== "computer.rs") for (const pat of FS_READ) if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (file access belongs in folders.rs / computer.rs only)`);
+  if (f !== "folders.rs" && f !== "computer.rs" && f !== "testlog.rs") for (const pat of FS_READ) if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (file access belongs in folders.rs / computer.rs only)`);
   // Writing is allowed only in computer.rs (new files, and changes after an Allow click).
   // Renaming, copying, permissions, links and permanent deletes are never allowed, anywhere.
   for (const pat of [/\bFile::create/, /OpenOptions/, /fs::write/, /create_dir/]) {
-    if (f !== "computer.rs" && pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (only computer.rs writes files)`);
+    if (f !== "computer.rs" && f !== "testlog.rs" && pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (only computer.rs and the test log write files)`);
   }
   for (const pat of [/remove_(file|dir)/, /fs::rename/, /fs::copy/, /set_permissions/, /fs::(hard_link|soft_link)|::fs::symlink/]) {
     if (pat.test(src)) problems.push(`src-tauri/src/${f} matches ${pat} (ARS never renames, copies, re-permissions or permanently deletes files)`);
@@ -67,6 +69,18 @@ for (const f of rust) {
   for (const m of lib.matchAll(/fn (computer_\w+)\(([^)]*)\)[^{]*\{([^}]*)\}/g)) {
     if (!m[3].includes("freedom_roots(")) problems.push(`lib.rs ${m[1]} doesn't check that computer freedom is on`);
   }
+}
+
+{
+  // testlog.rs: one fixed folder, its own file names, crash reports read from /var/crash only.
+  const t = read("src-tauri/src/testlog.rs").split("#[cfg(test)]")[0];
+  if (!/join\("ARS-logs"\)/.test(t)) problems.push("testlog.rs must keep its logs in <home>/ARS-logs");
+  if (!/fn safe_name\(/.test(t) || (t.match(/safe_name\(/g) ?? []).length < 4) problems.push("testlog.rs must build every file name with safe_name()");
+  const paths = [...t.matchAll(/"(\/[^"]*)"/g)].map((m) => m[1]);
+  for (const pth of paths) if (pth !== "/var/crash") problems.push(`testlog.rs names the path ${pth} (only /var/crash)`);
+  if (/fs::remove|remove_dir|remove_file/.test(t)) problems.push("testlog.rs must never delete (old runs go to the Trash)");
+  const lib = read("src-tauri/src/lib.rs");
+  if (!/fn open_logs\(\)/.test(lib)) problems.push("lib.rs open_logs must take no arguments (the folder comes from Rust)");
 }
 
 const conf = JSON.parse(read("src-tauri/tauri.conf.json"));

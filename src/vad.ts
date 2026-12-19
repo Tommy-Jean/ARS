@@ -22,7 +22,12 @@ export class Segmenter {
   /** Above 1 while ARS is talking: speech must be that much louder to count (its own voice may leak in). */
   strictness = 1;
 
-  constructor(private o: SegOpts) {}
+  constructor(public o: SegOpts) {}
+
+  /** An utterance is being recorded right now. */
+  get active(): boolean {
+    return this.cur !== null;
+  }
 
   /** Feed one 20 ms frame; returns a finished utterance, if this frame ended one. */
   push(frame: Float32Array): Float32Array | null {

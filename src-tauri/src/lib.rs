@@ -4,6 +4,7 @@ mod computer;
 mod folders;
 mod secret;
 mod sse;
+mod testlog;
 mod tts;
 mod watch;
 
@@ -45,13 +46,9 @@ const BAR_WIDTH: f64 = 150.0;
 /// Speech can start without a click (after "Hey ARS"). Same value as tauri.conf.json.
 const BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
-const DETAIL_W: f64 = 680.0;
-const DETAIL_H: f64 = 450.0;
-const MODEL_W: f64 = 780.0;
-const MODEL_H: f64 = 520.0;
-/// Box 1 (same as tauri.conf.json).
-const BOARD_W: f64 = 860.0;
-const BOARD_H: f64 = 560.0;
+/// A box's starting size before it's placed (the real size comes from `full_size`).
+const BOX_START_W: f64 = 520.0;
+const BOX_START_H: f64 = 340.0;
 
 /// Where ARS's own windows are (physical pixels, desktop coordinates), so they can be
 /// blanked out of its screen frames. ARS stays visible to your recordings and screen
@@ -371,6 +368,72 @@ fn open_url(url: String) -> Result<(), String> {
     browser::open(&url)
 }
 
+// --- test logs (testlog.rs) ------------------------------------------------------------------
+
+/// Start this run's log folder; returns its path (shown in Settings).
+#[tauri::command]
+fn log_start(name: String, tz_min: i64) -> Result<String, String> {
+    let dir = testlog::start(&name, tz_min)?;
+    testlog::note(
+        "start",
+        &format!(
+            "ARS {} on {} · GDK_BACKEND={:?} XDG_SESSION_TYPE={:?} WAYLAND_DISPLAY set: {} · WEBKIT_DISABLE_DMABUF_RENDERER={:?}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::var("GDK_BACKEND").ok(),
+            std::env::var("XDG_SESSION_TYPE").ok(),
+            std::env::var_os("WAYLAND_DISPLAY").is_some(),
+            std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").ok(),
+        ),
+    );
+    // Crash reports from the last runs (the system writes them after ARS is gone).
+    std::thread::spawn(|| { testlog::collect_crashes(3 * 86_400); });
+    Ok(dir)
+}
+
+#[tauri::command]
+fn log_write(text: String) {
+    testlog::write(&text);
+}
+
+/// A picture of a window, as a PNG in base64. Returns the file name inside the run's folder.
+#[tauri::command]
+fn log_image(label: String, png: String) -> Result<String, String> {
+    testlog::image(&label, &png)
+}
+
+#[tauri::command]
+fn open_logs() -> Result<(), String> {
+    let dir = testlog::current_dir().or_else(testlog::root).ok_or("no logs folder")?;
+    browser::open_logs_folder(&dir)
+}
+
+/// When a window's web content crashes (Linux: WebKitWebProcess, e.g. in the graphics driver),
+/// write it to the log, tell the orb, and reload the window so ARS keeps working.
+#[cfg(target_os = "linux")]
+fn watch_crashes(win: &tauri::WebviewWindow) {
+    use webkit2gtk::WebViewExt;
+    let label = win.label().to_string();
+    let app = win.app_handle().clone();
+    let _ = win.with_webview(move |wv| {
+        let view = wv.inner();
+        view.connect_web_process_terminated(move |view, reason| {
+            testlog::note("crash", &format!("window \"{label}\": its web content process ended ({reason:?}); reloading the window"));
+            let _ = app.emit("ars:window-crashed", label.clone());
+            view.reload();
+            // The system's crash report appears a little later.
+            std::thread::spawn(|| {
+                for wait in [20u64, 60] {
+                    std::thread::sleep(Duration::from_secs(wait));
+                    if testlog::collect_crashes(900) > 0 { break; }
+                }
+            });
+        });
+    });
+}
+#[cfg(not(target_os = "linux"))]
+fn watch_crashes(_win: &tauri::WebviewWindow) {}
+
 // --- asking -------------------------------------------------------------------
 
 /// Bumped by every new question and by cancel: a stream stops once it isn't the latest.
@@ -532,17 +595,31 @@ fn anim_current(label: &str) -> u64 {
 }
 const ANIM_STEPS: u32 = 14;
 const ANIM_FRAME: Duration = Duration::from_millis(16);
-fn min_size_of(label: &str) -> LogicalSize<f64> {
-    if label == "board" { LogicalSize::new(480.0, 320.0) } else { LogicalSize::new(420.0, 280.0) }
+fn min_size_of(_label: &str) -> LogicalSize<f64> {
+    LogicalSize::new(340.0, 230.0)
 }
-/// A box's normal size on the orb's screen. Always the design size: on Linux a window that
-/// hasn't been shown yet reports 0 x 0 (it only learns its size from the window manager once
-/// it's on screen), which used to put the boxes at the far right edge, shrunk and stacked.
-fn full_size(app: &AppHandle, label: &str) -> tauri::PhysicalSize<u32> {
-    let k = orb_monitor(app).map(|m| m.scale_factor()).unwrap_or(1.0);
-    let (w, h) = match label { "board" => (BOARD_W, BOARD_H), "board-2" => (MODEL_W, MODEL_H), _ => (DETAIL_W, DETAIL_H) };
+/// A box's normal size on the orb's screen. All three boxes are the same size, about a quarter
+/// of the screen wide, so three fit on one side (Tommy, 2026-12-19: "make the windows smaller"):
+/// window 1 top right, window 3 under it, window 2 to the left of window 1.
+/// Always computed, never read back: on Linux a window that hasn't been shown yet reports 0 x 0
+/// (it only learns its size from the window manager once it's on screen).
+fn full_size(app: &AppHandle, _label: &str) -> tauri::PhysicalSize<u32> {
+    let (k, mw, mh) = orb_monitor(app)
+        .map(|m| (m.scale_factor(), m.size().width as f64, m.size().height as f64))
+        .unwrap_or((1.0, 1920.0, 1080.0));
+    let (w, h) = box_size(mw / k, mh / k);
     tauri::PhysicalSize::new((w * k) as u32, (h * k) as u32)
 }
+/// Box size in logical pixels for a screen of `sw` x `sh` logical pixels.
+fn box_size(sw: f64, sh: f64) -> (f64, f64) {
+    let w = (sw * 0.25).clamp(380.0, 620.0);
+    // Two boxes (1 and 3) stack in the right-hand column, below the top margin.
+    let h = (w * 0.66).min((sh - BOX_TOP - 60.0) / 2.0 - BOX_GAP).max(250.0);
+    (w, h)
+}
+/// Window 1's distance from the top of the screen, and the gap between boxes (logical pixels).
+const BOX_TOP: f64 = 90.0;
+const BOX_GAP: f64 = 12.0;
 fn lerp(a: i32, b: i32, t: f64) -> i32 {
     a + ((b - a) as f64 * t).round() as i32
 }
@@ -550,6 +627,7 @@ fn lerp(a: i32, b: i32, t: f64) -> i32 {
 /// Show `win` at `to` with `size`, growing out of the orb.
 fn pop_from_orb(app: &AppHandle, win: &tauri::WebviewWindow, to: PhysicalPosition<i32>, size: tauri::PhysicalSize<u32>) -> Result<(), String> {
     let Some((ox, oy)) = orb_center(app) else {
+        testlog::note("window", &format!("{} shown without the pop-out (couldn't find the orb)", win.label()));
         let _ = win.set_size(size);
         let _ = win.set_position(to);
         return show_pinned(win);
@@ -582,6 +660,11 @@ fn pop_from_orb(app: &AppHandle, win: &tauri::WebviewWindow, to: PhysicalPositio
             if let Ok(mut m) = ANIM_TARGET.lock() {
                 if let Some(m) = m.as_mut() { m.remove(&label); }
             }
+            // For the test log: did the window manager put it where ARS asked?
+            std::thread::sleep(Duration::from_millis(250));
+            let at = w.outer_position().map(|p| format!("{},{}", p.x, p.y)).unwrap_or_else(|_| "?".into());
+            let got = w.outer_size().map(|s| format!("{}x{}", s.width, s.height)).unwrap_or_else(|_| "?".into());
+            testlog::note("window", &format!("{label} popped out of the orb (from {},{}): asked for {},{} {}x{}, it is at {at} {got}", start.x, start.y, to.x, to.y, size.width, size.height));
         }
         let _ = w.set_min_size(Some(min_size_of(&label)));
     });
@@ -631,7 +714,7 @@ fn show_board(app: AppHandle) -> Result<(), String> {
             Some(m) => {
                 let scale = m.scale_factor();
                 let x = m.position().x + m.size().width as i32 - size.width as i32 - (24.0 * scale) as i32;
-                let y = m.position().y + (110.0 * scale) as i32;
+                let y = m.position().y + (BOX_TOP * scale) as i32;
                 PhysicalPosition::new(x, y)
             }
             None => board.outer_position().unwrap_or(PhysicalPosition::new(0, 0)),
@@ -681,9 +764,8 @@ async fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
         Some(w) => w,
         None => tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("board.html".into()))
             .title(format!("ARS board {n}"))
-            // Window 2 holds the detailed 3D model, so it gets a bit more room.
-            .inner_size(if n == 2 { MODEL_W } else { DETAIL_W }, if n == 2 { MODEL_H } else { DETAIL_H })
-            .min_inner_size(420.0, 280.0)
+            .inner_size(BOX_START_W, BOX_START_H)
+            .min_inner_size(340.0, 230.0)
             .decorations(false)
             .transparent(true)
             .shadow(false)
@@ -695,6 +777,7 @@ async fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
             // Must match the other windows (see tauri.conf.json): one shared WebView2 environment.
             .additional_browser_args(BROWSER_ARGS)
             .build()
+            .map(|w| { watch_crashes(&w); w })
             .map_err(|e| e.to_string())?,
     };
     if !showing(&win) {
@@ -707,11 +790,15 @@ async fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
         let s = full_size(&app, &label);
         if let Some(p) = first_to {
             let k = first.scale_factor().unwrap_or(1.0);
-            let gap = (16.0 * k) as i32;
+            let gap = (BOX_GAP * k) as i32;
             let left = orb_monitor(&app).map(|m| m.position().x).unwrap_or(0);
-            // Window 2 beside window 1; window 3 under window 2.
-            let y = if n == 2 { p.y } else { p.y + full_size(&app, "board-2").height as i32 + gap };
-            pop_from_orb(&app, &win, PhysicalPosition::new((p.x - s.width as i32 - gap).max(left), y), s)?;
+            // Window 2 to the left of window 1; window 3 under window 1. All three on the right side.
+            let to = if n == 2 {
+                PhysicalPosition::new((p.x - s.width as i32 - gap).max(left), p.y)
+            } else {
+                PhysicalPosition::new(p.x, p.y + full_size(&app, "board").height as i32 + gap)
+            };
+            pop_from_orb(&app, &win, to, s)?;
         } else {
             let _ = win.set_size(s);
             show_pinned(&win)?;
@@ -1000,6 +1087,9 @@ pub fn run() {
             }
             #[cfg(target_os = "linux")]
             allow_microphone(app.handle());
+            for label in ["main", "board", "screen-overlay"] {
+                if let Some(w) = app.get_webview_window(label) { watch_crashes(&w); }
+            }
             if let Err(e) = add_tray(app) {
                 eprintln!("ARS: couldn't add the tray icon ({e})");
             }
@@ -1061,7 +1151,11 @@ pub fn run() {
             selftest_note,
             tts_available,
             tts_warm,
-            tts_run
+            tts_run,
+            log_start,
+            log_write,
+            log_image,
+            open_logs
         ])
         .run(tauri::generate_context!())
         .expect("error while running ARS");

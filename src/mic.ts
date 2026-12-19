@@ -9,6 +9,8 @@ export class Mic {
   onLevel: (v: number) => void = () => {};
   onAsrState: (ready: boolean, detail?: string) => void = () => {};
   onAsrProgress: (pct: number) => void = () => {};
+  /** What the microphone is doing, for the test log. */
+  onDebug: (msg: string) => void = () => {};
   /** For the voice check. */
   stats: { loadMs?: number; lastMs?: number; threads?: boolean; error?: string } = {};
   log: string[] = [];
@@ -28,6 +30,8 @@ export class Mic {
   private convSeg = new Segmenter({ silenceMs: 700, maxMs: 15000, minSpeechMs: 350 });
   private conv: ((text: string) => void) | null = null;
   private convBusy = false;
+  /** A recording that finished while the last one was still being transcribed (used to be dropped). */
+  private convNext: Float32Array | null = null;
   /** While ARS is talking: speech must be clearly louder than its own voice leaking in. */
   strict = false;
 
@@ -44,7 +48,18 @@ export class Mic {
 
   stopConversation(): void {
     this.conv = null;
+    this.convNext = null;
     this.convSeg.reset();
+  }
+
+  /** Throw away what was being recorded (ARS's own voice) and listen afresh. */
+  restartConversation(): void {
+    this.convSeg.reset();
+  }
+
+  /** Someone is speaking right now (an utterance is being recorded). */
+  get hearing(): boolean {
+    return this.conv ? this.convSeg.active : this.mode === "question" && !!this.question?.heard;
   }
 
   get running(): boolean {
@@ -178,6 +193,22 @@ export class Mic {
     q.resolve(audio);
   }
 
+  private convTranscribe(seg: Float32Array): void {
+    const on = this.conv;
+    if (!on) return;
+    this.convBusy = true;
+    const secs = (seg.length / RATE).toFixed(1);
+    const t0 = performance.now();
+    void this.transcribe(seg).then((text) => {
+      this.convBusy = false;
+      this.onDebug(`conversation: ${secs} s of sound${this.strict ? " (while ARS talked)" : ""} → "${text.trim()}" (${Math.round(performance.now() - t0)} ms)`);
+      if (text.trim() && this.conv === on) on(text.trim());
+      const next = this.convNext;
+      this.convNext = null;
+      if (next && this.conv) this.convTranscribe(next);
+    });
+  }
+
   private frame(f: Float32Array): void {
     let s = 0;
     for (let i = 0; i < f.length; i++) s += f[i] * f[i];
@@ -190,14 +221,15 @@ export class Mic {
     }
     if (this.conv && this.asrReady) {
       this.convSeg.strictness = this.strict ? 2.2 : 1;
+      // While ARS talks its own voice keeps the recording going: cut it every 6 s so what Tommy
+      // says over it is heard within seconds, not after 15 s.
+      this.convSeg.o.maxMs = this.strict ? 6000 : 15000;
       const seg = this.convSeg.push(f);
-      if (seg && !this.convBusy) {
-        this.convBusy = true;
-        const on = this.conv;
-        void this.transcribe(seg).then((text) => {
-          this.convBusy = false;
-          if (text.trim() && this.conv === on) on(text.trim());
-        });
+      if (seg) {
+        if (this.convBusy) {
+          this.convNext = seg;
+          this.onDebug(`heard ${(seg.length / RATE).toFixed(1)} s more while still transcribing: queued`);
+        } else this.convTranscribe(seg);
       }
       return;
     }

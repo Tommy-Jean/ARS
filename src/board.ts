@@ -13,6 +13,11 @@ import { hideBoard, inApp } from "./bridge";
 import { Scene3D } from "./scene3d";
 import { Simulation3D } from "./simulation3d";
 import { cleanSvg } from "./svgclean";
+import { describeDraw } from "./describe";
+import { initTestLog, tlog, tlogImage, tlogNow } from "./testlog";
+
+const boardName = inApp() ? getCurrentWebviewWindow().label.replace(/^board$/, "window-1").replace(/^board-/, "window-") : "board";
+initTestLog(boardName);
 
 const INK: Record<Color, string> = {
   orange: "#ff9a2e", amber: "#ffc857", red: "#ff5a3c", blue: "#6cb6ff",
@@ -299,8 +304,12 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
       return mathPrims(c.tex, c.p[0], c.p[1], c.s, c.c);
     case "sim": return [{ t: "simulation", cmd: c, activated: false, wt: 300 }];
     case "scene3d": {
+      // Written out first: if the graphics driver takes the window down, the log says what was being built.
+      tlogNow("3d", `building a 3D model: ${c.objects.length} objects${c.groups?.length ? `, ${c.groups.length} moving groups` : ""}${c.replace ? " (replaces the board)" : ""}`);
+      const t0 = performance.now();
       const s3 = new Scene3D(c.objects, c.camera, c.spin, c.groups);
       s3.reveal(0);
+      tlog("3d", `3D model built in ${Math.round(performance.now() - t0)} ms`);
       // Compile detached. Keep the preliminary sketch visible until this geometry
       // has actually been constructed successfully.
       return [{ t: "three", s3, area: c.area }];
@@ -517,6 +526,7 @@ function safeDraw(p: Prim, f: number): Pt | null {
     return drawPrim(p, f);
   } catch (e) {
     failedPrims.add(p);recordRenderSkip();
+    tlog("ERROR", `a ${p.t} element couldn't be drawn: ${(e as Error)?.message ?? e}`);
     console.warn("ARS board: skipped an element", e);
     return null;
   }
@@ -564,7 +574,10 @@ async function next(): Promise<void> {
   const j = jobs.shift()!;
   loading = true;
   const started = generation;
-  const prims = await (j.prims ?? compile(j.cmd)).catch(() => [] as Prim[]);
+  const prims = await (j.prims ?? compile(j.cmd)).catch((e: Error) => {
+    tlogNow("ERROR", `couldn't draw ${describeDraw(j.cmd)}: ${e?.message ?? e}`, e?.stack);
+    return [] as Prim[];
+  });
   if (started !== generation) {
     for (const p of prims) if (p.t === "three") p.s3.dispose();
     return; // a reset invalidated this asynchronous job
@@ -576,7 +589,7 @@ async function next(): Promise<void> {
     void next();
     return;
   }
-  if (!prims.length && j.cmd.k !== "clear") recordRenderSkip();
+  if (!prims.length && j.cmd.k !== "clear") { recordRenderSkip(); tlog("board", `nothing to draw for ${describeDraw(j.cmd)}`); }
   if (j.cmd.k === "clear" || (j.cmd.k === "scene3d" && j.cmd.replace && prims.some(p => p.t === "three"))) {
     done = [];
     clearScenes();
@@ -648,6 +661,7 @@ export function boardBusy(): boolean {
 }
 
 export function resetBoard(title = "…"): void {
+  tlog("board", `new page: "${title}"`);
   generation++;
   highlights = [];
   renderSkips=0;failedPrims=new WeakSet<Prim>();receiveAudit("");
@@ -743,7 +757,14 @@ export function pointAt(id: string): boolean {
   const d = [...done].reverse().find((x) => x.id === id);
   const prims = d?.prims ?? (cur?.id === id ? cur.prims : null);
   const r = prims ? boundsOf(prims) : null;
-  if (!r) return false;
+  if (!r) {
+    // Maybe it names a part of a 3D model ({piston}): light up that part's name.
+    const hit = scenes.some(({ s3 }) => s3 instanceof Scene3D && s3.pointAt(id));
+    tlog("point", hit ? `{${id}}: highlighted that part of the 3D model` : `{${id}}: not on this board (drawings here: ${done.map((x) => x.id).filter(Boolean).join(", ") || "none named"})`);
+    if (hit) { glow(); return true; }
+    return false;
+  }
+  tlog("point", `{${id}}: circled`);
   highlights = highlights.filter((h) => h.who !== "ars");
   highlights.push({ r, t0: performance.now(), who: "ars" });
   glow();
@@ -808,11 +829,34 @@ canvas.addEventListener("pointerup", (e) => {
 export let onPointed: ((p: { rect: Rect; click: boolean; ids: string[]; what: string[] }) => void) | null = null;
 export function setOnPointed(f: typeof onPointed): void { onPointed = f; }
 
+/** A picture of this window for the test log: the drawings, the 3D views and their names. */
+async function snapshot(tag: string): Promise<void> {
+  try {
+    const out = document.createElement("canvas");
+    out.width = canvas.width; out.height = canvas.height + 40;
+    const c = out.getContext("2d")!;
+    c.fillStyle = "#120a05"; c.fillRect(0, 0, out.width, out.height);
+    c.fillStyle = "#ffc857"; c.font = `600 20px ${FONT}`; c.fillText(titleEl.textContent ?? "", 14, 27);
+    c.drawImage(canvas, 0, 40);
+    for (const { s3, area } of scenes) {
+      const [x, y, w, h] = area;
+      const px = x * view.k + view.ox, py = y * view.k + view.oy + 40, pw = w * view.k, ph = h * view.k;
+      if (s3 instanceof Scene3D) s3.drawInto(c, px, py, pw, ph);
+      else { const gl = s3.el.querySelector("canvas"); if (gl) c.drawImage(gl, px, py, pw, ph); }
+    }
+    const file = await tlogImage(tag, out.toDataURL("image/png"));
+    tlog("picture", file ? `${file}: what this window showed (${done.length} drawings, ${scenes.length} 3D views)` : "couldn't save a picture of this window");
+  } catch (e) {
+    tlog("ERROR", `picture of this window failed: ${(e as Error).message}`);
+  }
+}
+
 // Native app event wiring. A normal browser has no Tauri bridge.
 if (inApp()) {
   const me = getCurrentWebviewWindow();
   deeper.addEventListener("click", () => void emit("ars:deeper"));
   $("close").addEventListener("click", () => {
+    tlog("board", "closed with its ✕");
     void emit("ars:board-closed", me.label);
     if (me.label === "board") void hideBoard().catch(() => me.hide().catch(() => {}));
     else void me.hide().catch(() => hideBoard().catch(() => {}));
@@ -828,7 +872,7 @@ if (inApp()) {
       setStatus(e.payload.text, e.payload.kind ?? ""),
     ),
     me.listen<string>("board:diagnostics", (e) => receiveAudit(e.payload)),
-    me.listen<{ id: string }>("board:point", (e) => { if (!pointAt(e.payload.id)) glow(); }),
+    me.listen<{ id: string; part?: boolean }>("board:point", (e) => { if (!pointAt(e.payload.id) && !e.payload.part) glow(); }),
     me.listen("board:glow", () => glow()),
     me.listen<{ available: boolean; running: boolean }>("board:deep", (e) => {
       deeper.hidden = !e.payload.available && !e.payload.running;
@@ -836,6 +880,7 @@ if (inApp()) {
       deeper.textContent = e.payload.running ? "✦ Thinking deeper…" : "✦ Go deeper";
     }),
     me.listen("ars:ping", () => void emit("ars:board-ready", me.label)),
+    me.listen<{ tag: string }>("board:snapshot", (e) => void snapshot(e.payload.tag)),
   ];
   setOnPointed((p) => void emit("ars:pointed", { label: me.label, ...p }));
   // Everything is listening now: tell the orb it can send drawings.

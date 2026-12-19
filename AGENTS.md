@@ -57,7 +57,8 @@ What Tommy has asked for so far (all built):
    Credential Manager (service `ARS`, users `anthropic-api-key` and `openai-api-key`, `src-tauri/src/secret.rs`) and read
    only by Rust (on Linux: the desktop keyring, same service and user names). It is never returned to the webview, logged, printed or committed. Never ask
    Tommy for the key and never put it in a chat, file or CI secret.
-2. **No shell; reads only in shared folders; no file writes unless Tommy switches on "Computer freedom".**
+2. **No shell; reads only in shared folders; no file writes unless Tommy switches on "Computer freedom"** (one exception:
+   the test logs, below).
    Computer freedom (Settings, OFF by default; Tommy's list item, built 2026-12-19) lets `computer.rs` READ/LIST his own
    folders (home, shared folders, other drives; never hidden/settings folders, AppData, system folders or secret-looking
    files), CREATE new files/folders there (create_new: never overwrites; no runnable types like .exe/.bat/.ps1/.desktop),
@@ -67,7 +68,11 @@ What Tommy has asked for so far (all built):
    the key store, user `allowed-folders`; never writes; refuses secret-looking files), and `browser.rs` may start
    the DEFAULT browser (explorer.exe on Windows, xdg-open on Linux) with one checked http(s) URL. Tommy: "not
    necessarily Firefox, any default browser". Nothing else. No Tauri fs, shell, dialog, opener, process or http plugins;
-   no filesystem code in Rust; only `std::process::exit` from std::process. Capabilities
+   no filesystem code in Rust; only `std::process::exit` from std::process. **Test logs** (Tommy, 2026-12-19: "record logs
+   of each attempt … so I don't have to explain what was wrong"): `testlog.rs` writes only inside `<home>/ARS-logs/<run>/`
+   with names it makes itself (`safe_name`), reads only that folder and `/var/crash` (text fields of apport crash reports
+   of ARS's own processes), and moves runs beyond the newest 40 to the Trash. `browser.rs` may also open that folder
+   (Settings → Test logs; the path comes from Rust). Screen frames are never written; API keys never reach the webview. Capabilities
    (`src-tauri/capabilities/default.json`) allow only `core:default`,
    `core:window:allow-start-dragging`, `core:window:allow-hide`. `npm run check:no-fs` enforces
    all of this in CI. If a change needs more, ask Tommy first and update the guard deliberately.
@@ -152,6 +157,18 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
   Read that block in the job log after every change. The only uploaded normal-build artifact is `ARS-windows-installer`; standalone browser/playground builds and tests are opt-in only. The app self-test must complete the natural voice queue and quit cleanly.
 - Look up the real run URL with `gh run list` before giving Tommy a link; don't guess it.
 
+## Test logs (read these first when Tommy reports a problem)
+
+Every run of ARS writes `~/ARS-logs/<YYYY-MM-DD_HH-MM-SS>/` (Settings → "Test logs", on by default; the "Test logs"
+button opens the folder). `log.txt` has one line per event, `time [window] kind message`: start-up (versions, display
+backend, how long voice and ears took), every question (`QUESTION q03 …`), whether a screenshot went with it, every line
+the model sent (`model +1.23s …`, rejected lines marked), what went to which window, every spoken sentence, every
+`{marker}` and whether it circled something, what the microphone heard and why it was used or ignored (echo, noise,
+"wait"…), the follow-up window opening and closing, window pop-outs (asked vs actual position), 3D builds (objects, build
+ms, WebGL renderer), errors with stacks from every window, and crashes. After each answer every open window saves a
+picture (`NNN-qNN-window-N.png`). When a window's web process dies (Linux), Rust logs it, reloads the window and copies the
+system's crash report (`crash-*.txt`, from /var/crash). Ask Tommy to connect the newest run's folder (or its zip) in chat.
+
 ## Open items / ideas
 
 - Not yet confirmed on Tommy's PC: tray icon, a box's ✕, 3D models and illustrations (verified headless and in CI only).
@@ -159,6 +176,30 @@ Every DRAW is validated and clamped in `protocol.ts` before it reaches the board
   called from Rust like ask.rs, with the same key-handling rules.
 - Cancelling (Esc) stops waiting, but the HTTP request finishes in the background.
 - Ideas Tommy mentioned earlier: saved lessons. Screen annotation is implemented as a bounded click-through primary-monitor overlay; native Windows behavior still needs user confirmation.
+- **Tommy's first Ubuntu test (2026-12-19, midday) and the fixes that followed (same branch):**
+  - Crash: `WebKitWebProcess` SIGSEGV inside `libnvidia-eglcore.so.595` (NVIDIA driver), after "more detail on the 3D model"
+    (3rd-5th question). Each 3D view used to make its own WebGL renderer and `forceContextLoss()` it when replaced. Now
+    `scene3d.ts` `takeRenderer`/`giveBackRenderer` keep at most two per window and reuse them (Simulation3D too); hidden
+    windows don't render. `watch_crashes` (lib.rs, `connect_web_process_terminated`) logs and reloads a crashed window; the
+    orb treats it as closed and says so; after a crash 3D switches to "safe mode" for good (`ars.safe3d`: no antialiasing,
+    1x pixels). Not proven to stop the driver crash: read the next log.
+  - Reopening the 3D model wiped window 1: a SAY between MODEL and its DRAW ended "model mode", so the scene3d went to window
+    1 (replace:true wiped it) and window 2 stayed empty. Now every scene3d/sim of an answer that opened window 2 goes there,
+    and a scene3d never lands in a window that holds 2D drawings (it opens window 2). Self-test "lesson 1b" + CI grep.
+  - Circling didn't happen: the voice reaches `{id}` at the start of its SAY, before that SAY's DRAW is handed to a window,
+    so the id was unknown. Now it waits (up to 4 s) for the drawing. `{Name}` can also name a 3D part's "t": its label
+    lights up (Scene3D.pointAt).
+  - "Explain what is on my page" sent no screenshot (`wantsScreen` didn't know "my page"): widened; prompt says to mark
+    the screen AND draw window 1 for screen questions.
+  - "Listening for reply" but not listening: the follow-up window was 4 s and kept the tail of ARS's own voice in the
+    recording; now 8 s (longer if Tommy is mid-sentence), restarts clean, the orb shows listening, says when it stops.
+    Echo check is by word pairs (a single-word check dropped real follow-ups on the same topic); `stripEcho` keeps
+    Tommy's words when they share a recording with ARS's voice; while ARS talks, recordings are cut every 6 s; a
+    recording made while the last one is transcribed is queued, not dropped. Real microphone audio still untested.
+  - 3D labels: names are HTML callouts in columns beside the model with a line to each part (were sprites floating above).
+  - Windows are smaller (about a quarter of the screen wide, all the same size): window 1 top right, window 3 under it,
+    window 2 to the left of window 1 (`box_size` in lib.rs).
+  - Not done yet: a more natural voice (Tommy finds Kokoro robotic; he hasn't picked local vs cloud yet).
 - **Built overnight 2026-12-19 on `claude/ars-full-list` (Tommy said: do the whole list, no stopping). CI-green on Windows +
   Linux, but NOT yet tried by Tommy; anything he reports wrong comes first:**
   - Ubuntu/Wayland: ARS runs through XWayland (`GDK_BACKEND=x11`, set in `prefer_x11_on_wayland` before GTK starts) so

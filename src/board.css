@@ -77,3 +77,10 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .board { transition: border-color 0.25s, box-shadow 0.25s; }
 .board.focused { border-color: rgba(255, 154, 46, 0.85); box-shadow: 0 10px 36px rgba(0, 0, 0, 0.6), 0 0 28px rgba(255, 140, 30, 0.45); }
 .stage canvas { cursor: crosshair; }
+/* 3D names: in columns beside the model, each with a thin line to its part. */
+.scene-labels { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+.scene-label-lines { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.scene-label { position:absolute; left:0; top:0; height:20px; line-height:20px; padding:0 7px; white-space:nowrap;
+  font:12px "Cascadia Mono", Consolas, ui-monospace, monospace; color:var(--ink); background:rgba(12,7,3,.85);
+  border:1px solid color-mix(in srgb, var(--ink) 55%, transparent); border-radius:4px; will-change:transform; }
+.scene-label.hot { color:#201204; background:var(--ink); box-shadow:0 0 10px var(--ink); font-weight:650; }

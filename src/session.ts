@@ -14,6 +14,8 @@ export interface AnswerArgs {
   frames: boolean;
   stream: StreamFn;
   onCmd: (c: Cmd) => void;
+  /** Every line the model sent, accepted or not, with ms since the request (for the test log). */
+  onLine?: (line: string, accepted: boolean, ms: number) => void;
   onThinking?: () => void;
   signal?: AbortSignal;
   now?: () => number;
@@ -60,6 +62,7 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
   const handle = (lines: string[]) => {
     for (const line of lines) {
       const cmd = parseLine(line);
+      a.onLine?.(line, !!cmd, Math.round(now() - t0));
       if (!cmd) {
         res.visual.rejectedLines++;
         if (/^\s*DRAW\b/i.test(line)) res.visual.rejectedDraws++;

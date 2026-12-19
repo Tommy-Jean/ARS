@@ -35,12 +35,46 @@ export function intentOf(raw: string): Intent {
   return "ask";
 }
 
-/** Is this just ARS's own voice coming back through the microphone? */
+const STOPWORDS = new Set("the a an and or of to in on at is it its this that what why how so is are was be you your i me my we do does can for with as by from".split(" "));
+
+/**
+ * Is this just ARS's own voice coming back through the microphone? Its own voice comes back
+ * in the same order, so pairs of neighbouring words match what it said. A real question about
+ * the same topic reuses its words but rarely its word pairs (a single-word check dropped
+ * Tommy's follow-ups: "what's the difference between a derivative and an integral" looked
+ * like an echo of an answer about derivatives).
+ */
 export function isEcho(heard: string, recentlySpoken: string[]): boolean {
   const words = normalize(heard).split(" ").filter((w) => w.length > 1);
   if (words.length < 2) return false;
+  const spoken = recentlySpoken.map((s) => normalize(s).split(" ").filter((w) => w.length > 1));
+  const pairs = new Set(spoken.flatMap((ws) => ws.slice(1).map((w, i) => `${ws[i]} ${w}`)));
+  const said = new Set(spoken.flat());
+  let pairHits = 0;
+  for (let i = 1; i < words.length; i++) if (pairs.has(`${words[i - 1]} ${words[i]}`)) pairHits++;
+  const content = words.filter((w) => !STOPWORDS.has(w));
+  const contentHits = content.filter((w) => said.has(w)).length;
+  // The recognizer garbles some of ARS's words ("a mutex" -> "a new text") even in an echo.
+  return pairHits / (words.length - 1) >= 0.4 || (content.length >= 2 && contentHits / content.length >= 0.8);
+}
+/**
+ * ARS's voice and Tommy's words can land in one recording (he talks over it, or right after it).
+ * Keep what he said: the words at the end that aren't ARS's own. Null when nothing of his is left.
+ */
+export function stripEcho(heard: string, recentlySpoken: string[]): string | null {
+  const raw = heard.trim().split(/\s+/);
   const said = new Set(recentlySpoken.flatMap((s) => normalize(s).split(" ")));
-  const hits = words.filter((w) => said.has(w)).length;
-  // 50%: the recognizer garbles some of ARS's words ("a mutex" -> "a new text") even when it's an echo.
-  return hits / words.length >= 0.5;
+  const n = (w: string) => normalize(w);
+  const neutral = (w: string) => n(w).length <= 1 || STOPWORDS.has(n(w));
+  // Walk back from the end until three of ARS's (non-filler) words in a row: that's where its voice was.
+  let start = raw.length, run = 0;
+  for (let i = raw.length - 1; i >= 0; i--) {
+    if (neutral(raw[i])) { if (!run) start = i; continue; }
+    if (said.has(n(raw[i]))) { run++; if (run >= 3) break; }
+    else { run = 0; start = i; }
+  }
+  const tail = raw.slice(start).join(" ");
+  const words = normalize(tail).split(" ").filter(Boolean);
+  if (words.length < 3 || isEcho(tail, recentlySpoken)) return null;
+  return tail;
 }

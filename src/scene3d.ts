@@ -7,6 +7,45 @@ import type { Color, Obj3, V3 } from "./protocol";
 import { safeFunction } from "./plot";
 import { motionPose, type Axis, type Group3, type Motion3, type Section3 } from "./motion3d";
 import { buildPart, partMaterials, partMotion } from "./parts3d";
+import { tlog } from "./testlog";
+
+// --- WebGL renderers: made once per window and reused ----------------------------------------
+// Each 3D view used to create its own WebGL renderer and destroy it (forceContextLoss) when it was
+// replaced. On Ubuntu with an NVIDIA driver, WebKitGTK's web process crashed inside the driver
+// (libnvidia-eglcore, SIGSEGV) after a few "add more detail" requests, each of which built a new
+// model and threw the old context away. Now a window keeps at most two renderers and reuses them.
+const spare: THREE.WebGLRenderer[] = [];
+let renderersMade = 0;
+/** After a crash, ARS draws 3D more simply (no antialiasing, 1x pixels) for good. */
+export const safe3d = (): boolean => { try { return localStorage.getItem("ars.safe3d") === "1"; } catch { return false; } };
+export function takeRenderer(): THREE.WebGLRenderer {
+  const reused = spare.pop();
+  const r = reused ?? new THREE.WebGLRenderer({ antialias: !safe3d(), alpha: true, powerPreference: "default" });
+  if (!reused) {
+    renderersMade++;
+    r.domElement.addEventListener("webglcontextlost", () => tlog("3d", "WebGL context LOST"));
+    r.domElement.addEventListener("webglcontextrestored", () => tlog("3d", "WebGL context restored"));
+    if (renderersMade === 1) {
+      const gl = r.getContext();
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      tlog("3d", `WebGL ready: ${dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)} · ${safe3d() ? "safe mode (no antialiasing)" : "antialiasing on"}`);
+    } else tlog("3d", `WebGL renderer #${renderersMade} made in this window`);
+  }
+  r.setPixelRatio(safe3d() ? 1 : Math.min(1.5, window.devicePixelRatio || 1));
+  r.outputColorSpace = THREE.SRGBColorSpace;
+  r.toneMapping = THREE.NoToneMapping;
+  r.toneMappingExposure = 1;
+  r.setClearColor(0x000000, 0);
+  return r;
+}
+/** A view is done with its renderer: keep it for the next view (never force-lose the context). */
+export function giveBackRenderer(r: THREE.WebGLRenderer): void {
+  r.setAnimationLoop(null);
+  r.domElement.remove();
+  r.renderLists.dispose();
+  if (spare.length < 2) spare.push(r);
+  else r.dispose();
+}
 
 const HEX: Record<Color, number> = {
   orange: 0xff9a2e, amber: 0xffc857, red: 0xff5a3c, blue: 0x6cb6ff, green: 0x7ddc8c, white: 0xffeedd, dim: 0x8a6a50,
@@ -190,16 +229,17 @@ function build(o: Obj3): THREE.Object3D | null {
   return obj;
 }
 
-function withLabel(obj:THREE.Object3D,o:Obj3):THREE.Object3D{
+/** Where a name points on its object: the middle of the object, in the object's own space (so it follows it as it moves). */
+function anchorOf(obj:THREE.Object3D):THREE.Vector3|null{
   obj.updateMatrixWorld(true);
   const box=new THREE.Box3().setFromObject(obj);
-  if(box.isEmpty())return obj;
-  const wrap=new THREE.Group(),sprite=label(o.t!,o.c==="orange"||o.c==="amber"?"white":o.c);
-  const centre=box.getCenter(new THREE.Vector3());
-  sprite.position.set(centre.x,box.max.y+0.35,centre.z);
-  wrap.add(obj,sprite);
-  return wrap;
+  if(box.isEmpty())return null;
+  return obj.worldToLocal(box.getCenter(new THREE.Vector3()));
 }
+
+/** A name beside the model, with a thin line to the part it names. */
+type Callout = { text: string; key: string; color: Color; anchor: THREE.Object3D; at: THREE.Vector3; el: HTMLDivElement; w: number; x: number; y: number; ax: number; ay: number; shown: boolean; hot: number };
+const slug = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, "");
 
 export class Scene3D {
   readonly el: HTMLDivElement;
@@ -217,15 +257,19 @@ export class Scene3D {
   private paused = false;
   private revealed = false;
   private timeLabel?: HTMLOutputElement;
+  private callouts: Callout[] = [];
+  private labelLayer = document.createElement("div");
+  private lines = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  private viewW = 1;
+  private viewH = 1;
 
   constructor(objects: Obj3[], camera: V3 | undefined, spin: boolean, groups: Group3[] = []) {
     this.el = document.createElement("div");
     this.el.className = "scene3d";
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer = takeRenderer();
     this.view.className="scene3d-view";
-    this.view.appendChild(this.renderer.domElement);this.el.append(this.view);
+    this.labelLayer.className="scene-labels";this.lines.setAttribute("class","scene-label-lines");
+    this.view.append(this.renderer.domElement,this.lines,this.labelLayer);this.el.append(this.view);
 
     this.scene.add(new THREE.HemisphereLight(0xffe6c8, 0x1a0d04, 1.6));
     const key = new THREE.DirectionalLight(0xffffff, 2.2);
@@ -252,10 +296,18 @@ export class Scene3D {
         });
         this.flows.push({curve,particles,period:o.period??3});obj=group;
       }else if(o.type==="part")obj=this.part(o);
+      else if(o.type==="label"){
+        // A free-standing name: a point in space with a callout.
+        const at=new THREE.Object3D();at.position.copy(vec(o.p));
+        this.addCallout(o.t!,o.c,at,new THREE.Vector3());
+        (o.group?parents.get(o.group)??this.scene:this.scene).add(at);
+        this.items.push({obj:at,scale:at.scale.clone()});at.visible=false;
+        continue;
+      }
       else obj=build(o);
       if (!obj) continue;
-      // A name on any object becomes a label that sits on top of it and moves with it.
-      if(o.t&&o.type!=="label")obj=withLabel(obj,o);
+      // A name on any object becomes a callout beside the model, with a line to the object.
+      if(o.t){const at=anchorOf(obj);if(at)this.addCallout(o.t,o.c,obj,at);}
       if(o.repeat){
         const copies=new THREE.Group(),centre=vec(o.repeat.center),axis=axisVec(o.repeat.axis);
         for(let i=0;i<o.repeat.count;i++){
@@ -281,10 +333,9 @@ export class Scene3D {
     const centre = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
     const radius = box.isEmpty() ? 3 : Math.max(0.5, box.getSize(new THREE.Vector3()).length() / 2);
     if (camera) this.camera.position.set(...camera);
-    else this.camera.position.copy(centre).add(new THREE.Vector3(0.9, 0.65, 1.25).normalize().multiplyScalar(radius * 2.1));
-    // Labels stay readable on big models: grow them with the size of the scene.
-    const grow = Math.max(1, radius / 3.2);
-    if (grow > 1) this.scene.traverse((o) => { if ((o as THREE.Sprite).isSprite) o.scale.multiplyScalar(grow); });
+    // Far enough that the whole model fits, with room at the sides for the names.
+    else this.camera.position.copy(centre).add(new THREE.Vector3(0.9, 0.65, 1.25).normalize().multiplyScalar(radius * (this.callouts.length ? 2.35 : 2.2)));
+    this.box.copy(box);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.copy(centre);
     this.controls.enableDamping = true;
@@ -299,10 +350,99 @@ export class Scene3D {
       const dt=Math.min(.1,Math.max(0,(now-last)/1000));last=now;
       if(this.revealed&&!this.paused)this.elapsed+=dt*this.rate;
       if(this.motions.length||this.flows.length)this.animateParts();
+      if (document.hidden) return; // a hidden window draws nothing
       this.controls.update();
       this.renderer.render(this.scene, this.camera);
+      this.updateCallouts(now);
     };
     this.raf=requestAnimationFrame(loop);
+  }
+
+  private box = new THREE.Box3();
+
+  private addCallout(text:string,c:Color,anchor:THREE.Object3D,at:THREE.Vector3){
+    if(this.callouts.length>=24)return;
+    const color=c==="orange"||c==="dim"?"amber":c;
+    const el=document.createElement("div");el.className="scene-label";el.textContent=text;
+    el.style.setProperty("--ink",`#${HEX[color].toString(16).padStart(6,"0")}`);
+    this.labelLayer.append(el);
+    this.callouts.push({text,key:slug(text),color,anchor,at,el,w:0,x:0,y:0,ax:0,ay:0,shown:false,hot:0});
+  }
+
+  /** ARS says {piston}: make the callout of that part glow. True if this model has it. */
+  pointAt(id:string):boolean{
+    const k=slug(id);if(!k)return false;
+    const c=this.callouts.find(c=>c.key===k)??this.callouts.find(c=>c.key.includes(k)||k.includes(c.key));
+    if(!c)return false;
+    c.hot=performance.now();return true;
+  }
+
+  /** Put the names in two columns just outside the model (left and right), never on top of each other. */
+  private updateCallouts(now:number){
+    if(!this.callouts.length)return;
+    const w=this.viewW,h=this.viewH;
+    const toScreen=(v:THREE.Vector3)=>{const p=v.clone().project(this.camera);return {x:(p.x+1)*w/2,y:(1-p.y)*h/2,front:p.z<1};};
+    // The model's outline on screen.
+    let x0=Infinity,x1=-Infinity;
+    if(!this.box.isEmpty()){
+      const {min,max}=this.box;
+      for(const x of [min.x,max.x])for(const y of [min.y,max.y])for(const z of [min.z,max.z]){const p=toScreen(new THREE.Vector3(x,y,z));x0=Math.min(x0,p.x);x1=Math.max(x1,p.x);}
+    }
+    const mid=Number.isFinite(x0)?(x0+x1)/2:w/2;
+    const sides:{left:Callout[];right:Callout[]}={left:[],right:[]};
+    for(const c of this.callouts){
+      let vis=true;for(let o:THREE.Object3D|null=c.anchor;o;o=o.parent)if(!o.visible){vis=false;break;}
+      const p=toScreen(c.anchor.localToWorld(c.at.clone()));
+      c.shown=vis&&p.front;
+      if(!c.shown){c.el.style.display="none";continue;}
+      c.el.style.display="";
+      if(!c.w)c.w=c.el.offsetWidth||c.text.length*7+14;
+      c.ax=p.x;c.ay=p.y;
+      (p.x<mid?sides.left:sides.right).push(c);
+    }
+    const rowH=20,pad=6;
+    const lay=(list:Callout[],left:boolean)=>{
+      list.sort((a,b)=>a.ay-b.ay);
+      let y=pad;
+      for(const c of list){c.y=Math.max(y,Math.min(h-rowH-pad,c.ay-rowH/2));y=c.y+rowH+3;}
+      // Pushed off the bottom: shift the column up.
+      const over=list.length?list[list.length-1].y+rowH+pad-h:0;
+      if(over>0)for(const c of list)c.y=Math.max(pad,c.y-over);
+      for(const c of list){
+        const room=left?(Number.isFinite(x0)?x0-16:w/2):(Number.isFinite(x1)?w-x1-16:w/2);
+        c.x=left?(room>=c.w?x0-16-c.w:pad):(room>=c.w?x1+16:w-c.w-pad);
+        c.x=Math.max(pad,Math.min(w-c.w-pad,c.x));
+      }
+    };
+    lay(sides.left,true);lay(sides.right,false);
+    let svg="";
+    for(const c of this.callouts){
+      if(!c.shown)continue;
+      const hot=now-c.hot<2600;
+      c.el.style.transform=`translate(${c.x.toFixed(1)}px,${c.y.toFixed(1)}px)`;
+      c.el.classList.toggle("hot",hot);
+      const ex=c.ax<c.x?c.x:c.x+c.w,ey=c.y+rowH/2;
+      const ink=`#${HEX[c.color].toString(16).padStart(6,"0")}`;
+      svg+=`<line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${c.ax.toFixed(1)}" y2="${c.ay.toFixed(1)}" stroke="${ink}" stroke-width="${hot?2:1}" stroke-opacity="${hot?1:.7}"/><circle cx="${c.ax.toFixed(1)}" cy="${c.ay.toFixed(1)}" r="${hot?4:2.5}" fill="${ink}"/>`;
+    }
+    this.lines.innerHTML=svg;
+  }
+
+  /** Draw this view (model, names and lines) onto a canvas, for the test log's pictures. */
+  drawInto(ctx:CanvasRenderingContext2D,x:number,y:number,w:number,h:number){
+    this.controls.update();this.renderer.render(this.scene,this.camera); // same task: the picture isn't cleared yet
+    ctx.drawImage(this.renderer.domElement,x,y,w,h*(this.view.clientHeight/Math.max(1,this.el.clientHeight)));
+    const k=w/Math.max(1,this.viewW);
+    ctx.save();ctx.translate(x,y);ctx.scale(k,k);
+    ctx.font='12px "Cascadia Mono", Consolas, monospace';ctx.textBaseline="middle";
+    for(const c of this.callouts){
+      if(!c.shown)continue;
+      const ink=`#${HEX[c.color].toString(16).padStart(6,"0")}`;
+      ctx.strokeStyle=ink;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(c.ax<c.x?c.x:c.x+c.w,c.y+10);ctx.lineTo(c.ax,c.ay);ctx.stroke();
+      ctx.fillStyle="rgba(12,7,3,0.85)";ctx.fillRect(c.x,c.y,c.w,20);
+      ctx.fillStyle=ink;ctx.fillText(c.text,c.x+7,c.y+10.5);
+    }
+    ctx.restore();
   }
 
   /** A library part: placed, turned and scaled as asked, with its own motion inside. */
@@ -343,30 +483,10 @@ export class Scene3D {
     Object.assign(this.el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
     const ww=Math.max(1,this.view.clientWidth),hh=Math.max(1,this.view.clientHeight);
     this.renderer.setSize(ww,hh,false);
+    this.viewW=ww;this.viewH=hh;
+    this.lines.setAttribute("viewBox",`0 0 ${ww} ${hh}`);
     this.camera.aspect = ww / hh;
     this.camera.updateProjectionMatrix();
-    this.spreadLabels(ww,hh);
-  }
-
-  /** Lift labels that would cover each other (as seen from the starting camera). */
-  private spreadLabels(ww:number,hh:number){
-    const sprites:THREE.Sprite[]=[];
-    this.scene.traverse(o=>{if((o as THREE.Sprite).isSprite)sprites.push(o as THREE.Sprite);});
-    if(sprites.length<2)return;
-    this.camera.updateMatrixWorld(true);this.scene.updateMatrixWorld(true);
-    const right=new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld,0);
-    const rect=(s:THREE.Sprite)=>{
-      const c=s.getWorldPosition(new THREE.Vector3()),half=right.clone().multiplyScalar(s.scale.x/2);
-      const a=c.clone().sub(half).project(this.camera),b=c.clone().add(half).project(this.camera),m=c.clone().project(this.camera);
-      const w=Math.abs(b.x-a.x)*ww/2,h=w*s.scale.y/s.scale.x;
-      return {x:(m.x+1)*ww/2-w/2,y:(1-m.y)*hh/2-h/2,w,h};
-    };
-    const placed:{x:number;y:number;w:number;h:number}[]=[];
-    const hits=(r:{x:number;y:number;w:number;h:number})=>placed.some(p=>r.x<p.x+p.w&&p.x<r.x+r.w&&r.y<p.y+p.h&&p.y<r.y+r.h);
-    for(const s of sprites){
-      for(let tries=0;tries<6&&hits(rect(s));tries++){s.position.y+=s.scale.y*1.15;s.updateMatrixWorld(true);}
-      placed.push(rect(s));
-    }
   }
 
   /** Show objects in order as f goes 0 -> 1; each one grows in. */
@@ -400,8 +520,7 @@ export class Scene3D {
     });
     for(const geometry of geometries)geometry.dispose();
     for(const mat of materials){(mat as THREE.MeshStandardMaterial).map?.dispose();mat.dispose();}
-    this.renderer.dispose();
-    this.renderer.forceContextLoss();
+    giveBackRenderer(this.renderer);
     this.el.remove();
   }
 }

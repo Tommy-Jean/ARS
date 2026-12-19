@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { intentOf, isEcho } from "../src/intents";
+import { intentOf, isEcho, stripEcho } from "../src/intents";
 
 describe("talking over ARS", () => {
   it("pause, resume, stop, replay and clear, in everyday wording", () => {
@@ -19,5 +19,20 @@ describe("talking over ARS", () => {
   it("spots ARS hearing itself", () => {
     expect(isEcho("the fan pulls air in", ["So the fan pulls the air in, and the turbine spins it."])).toBe(true);
     expect(isEcho("why is the turbine hot", ["So the fan pulls the air in."])).toBe(false);
+  });
+});
+
+describe("echo of ARS's own voice", () => {
+  const answer = ["A derivative tells you how fast something changes.", "The integral adds up all the little pieces under the curve."];
+  it("keeps a real follow-up that reuses the topic's words", () => {
+    expect(isEcho("what's the difference between a derivative and an integral", answer)).toBe(false);
+  });
+  it("still drops ARS's own sentence coming back, even garbled", () => {
+    expect(isEcho("the integral adds up all the little pieces", answer)).toBe(true);
+    expect(isEcho("a derivative tells you how fast some thing changes", answer)).toBe(true);
+  });
+  it("keeps Tommy's words when they land after ARS's voice in one recording", () => {
+    expect(stripEcho("adds up all the little pieces under the curve wait why is it called an integral", answer)).toBe("wait why is it called an integral");
+    expect(stripEcho("the integral adds up all the little pieces", answer)).toBeNull();
   });
 });

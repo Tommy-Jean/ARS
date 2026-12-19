@@ -50,7 +50,7 @@
             <label>Voice <select id="voice"></select></label>
             <label>Voice speed <input id="rate" type="range" min="0.7" max="1.5" step="0.05" /></label>
           </div>
-          <div class="row"><span><button type="button" id="test-voice">▶ Test voice</button> <button type="button" id="voice-check">Voice check</button> <button type="button" id="speed-log" title="Timings of the last answers (copied to the clipboard)">Speed log</button> <button type="button" id="api-cost" title="What the API cost today, this week and this month">API cost</button> <button type="button" id="activity" title="Everything ARS did on your computer">Activity</button></span>
+          <div class="row"><span><button type="button" id="test-voice">▶ Test voice</button> <button type="button" id="voice-check">Voice check</button> <button type="button" id="speed-log" title="Timings of the last answers (copied to the clipboard)">Speed log</button> <button type="button" id="api-cost" title="What the API cost today, this week and this month">API cost</button> <button type="button" id="activity" title="Everything ARS did on your computer">Activity</button> <button type="button" id="open-logs" title="Open the folder with the detailed test logs (one folder per run of ARS)">Test logs</button></span>
             <label class="check"><input id="wake" type="checkbox" /> Listen for “Hey ARS”</label>
             <label class="check" title="Talk over ARS to interrupt (“wait”, “go”, “say that again”) and follow up for 4 s after it finishes, without “Hey ARS”"><input id="conversation" type="checkbox" /> Conversation mode</label></div>
           <label>Personality <textarea id="persona" rows="4" maxlength="2000" spellcheck="false"></textarea></label>
@@ -63,6 +63,8 @@
           <label>Folders ARS can read (read-only)</label>
           <ul id="folders" class="folders"></ul>
           <button type="button" id="add-folder">+ Share a folder…</button>
+          <label class="check" title="Write a detailed log of every question (what ARS heard, its raw answer, drawings, windows, timings, crashes, and a picture of each window) to the ARS-logs folder in your home folder"><input id="test-logs" type="checkbox" /> Test logs</label>
+          <p id="logs-path" class="note"></p>
           <label class="check" title="ARS can read your folders (not hidden/settings folders or anything that looks like a password) and create new files and folders. It asks you to click Allow before it changes or deletes anything; deleting goes to the Trash. It never runs programs."><input id="freedom" type="checkbox" /> Computer freedom: read my folders, create files (asks before changing or deleting)</label>
           <label>What ARS remembers and your feedback (one per line: edit, add or delete, then Save)
             <textarea id="notes" rows="5" maxlength="12000" spellcheck="false" placeholder="Nothing yet. Tell ARS “remember I'm a nursing student” or “next time, draw more and talk less”."></textarea>
