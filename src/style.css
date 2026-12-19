@@ -72,3 +72,5 @@ input[type="range"] { accent-color: var(--accent); }
 .folders li.empty { color: var(--dim); border: none; }
 .settings .folders button { padding: 1px 7px; flex: none; }
 .settings { max-height: 92vh; overflow-y: auto; }
+/* A file is being dragged over ARS: drop it to learn from it */
+#root.dropping #orb { filter: drop-shadow(0 0 18px #ff9a2e) brightness(1.3); }
