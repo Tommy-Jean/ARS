@@ -302,6 +302,7 @@ struct AskGen(Arc<AtomicU64>);
 enum AskEvent {
     Text { s: String },
     Thinking,
+    Usage { u: sse::Usage },
     Done,
 }
 
@@ -358,6 +359,7 @@ async fn ask_stream(
                     thinking_sent = true;
                     on_event.send(AskEvent::Thinking)
                 }
+                sse::Delta::Usage(u) => on_event.send(AskEvent::Usage { u }),
                 sse::Delta::Stop => on_event.send(AskEvent::Done),
                 _ => Ok(()),
             };

@@ -86,7 +86,7 @@ pub fn format_api_error(p: Provider, status: u16, body: &str) -> String {
     format!("{n} API error {status}: {detail}")
 }
 
-use crate::sse::{interpret, Delta, SseParser};
+use crate::sse::{interpret, usage_of, Delta, SseParser};
 use std::sync::OnceLock;
 
 /// One client for the app's lifetime: keeps the TLS connection to the API warm,
@@ -299,6 +299,9 @@ pub async fn stream(
             return Ok(());
         }
         for ev in parser.push(&chunk) {
+            if let Some(u) = usage_of(&ev) {
+                on(Delta::Usage(u));
+            }
             match interpret(&ev) {
                 Delta::Error(m) => return Err(format!("{}: {m}", p.name())),
                 Delta::Stop => {

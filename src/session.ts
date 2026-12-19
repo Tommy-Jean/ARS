@@ -1,6 +1,7 @@
 import { isAction, isScene, LineSplitter, parseLine, type Cmd, type DrawCmd } from "./protocol";
 
-export type StreamEvent = { t: "text"; s: string } | { t: "thinking" } | { t: "done" };
+export type Usage = { input?: number | null; output?: number | null; cacheRead?: number | null; cacheWrite?: number | null };
+export type StreamEvent = { t: "text"; s: string } | { t: "thinking" } | { t: "usage"; u: Usage } | { t: "done" };
 export type StreamFn = (
   body: unknown,
   frames: boolean,
@@ -42,6 +43,10 @@ export interface Answer {
   firstSayMs: number | null;
   modelMs: number | null;
   visual: VisualAudit;
+  /** Token counts the API reported (largest value seen for each). */
+  usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  /** Characters of the answer that built 3D models (MODEL and the DRAW lines after it), for the cost split. */
+  modelChars: number;
 }
 
 /** Stream one answer, turning text into commands the moment each line is complete. */
@@ -49,7 +54,7 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
   const now = a.now ?? (() => performance.now());
   const t0 = now();
   const split = new LineSplitter();
-  const res: Answer = { raw: "", spoken: [], firstTokenMs: null, firstMs: null, firstSayMs: null, modelMs: null, visual: { firstDrawMs:null, firstRichMs:null, totalMs:0, kinds:{}, rejectedDraws:0, rejectedLines:0, sceneParts:0, droppedSceneParts:0 } };
+  const res: Answer = { raw: "", spoken: [], firstTokenMs: null, firstMs: null, firstSayMs: null, modelMs: null, visual: { firstDrawMs:null, firstRichMs:null, totalMs:0, kinds:{}, rejectedDraws:0, rejectedLines:0, sceneParts:0, droppedSceneParts:0 }, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, modelChars: 0 };
   let got = 0;
   let inModel = false;
   const handle = (lines: string[]) => {
@@ -66,6 +71,7 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
       if (cmd.k === "model") inModel = true;
       else if (!isDraw(cmd)) inModel = false;
       if (inModel && isDraw(cmd) && res.modelMs === null) res.modelMs = Math.round(now() - t0);
+      if (cmd.k === "model" || (inModel && isDraw(cmd))) res.modelChars += line.length + 1;
       if (cmd.k === "say") {
         if (res.firstSayMs === null) res.firstSayMs = Math.round(now() - t0);
         res.spoken.push(cmd.t);
@@ -95,6 +101,13 @@ export async function runAnswer(a: AnswerArgs): Promise<Answer> {
         handle(split.push(e.s));
       }
       else if (e.t === "thinking") a.onThinking?.();
+      else if (e.t === "usage") {
+        const u = res.usage;
+        u.input = Math.max(u.input, e.u.input ?? 0);
+        u.output = Math.max(u.output, e.u.output ?? 0);
+        u.cacheRead = Math.max(u.cacheRead, e.u.cacheRead ?? 0);
+        u.cacheWrite = Math.max(u.cacheWrite, e.u.cacheWrite ?? 0);
+      }
     },
     a.signal,
   );

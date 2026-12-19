@@ -43,9 +43,45 @@ impl SseParser {
 pub enum Delta {
     Text(String),
     Thinking,
+    Usage(Usage),
     Stop,
     Error(String),
     Other,
+}
+
+/// Token counts the API reports (for the daily cost in Settings). Counts only, never text.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+}
+
+/// The token counts in an event, if it carries any. Anthropic: `message_start` (input, cache)
+/// and `message_delta` (output so far). OpenAI: `response.completed` (all of them).
+pub fn usage_of(ev: &SseEvent) -> Option<Usage> {
+    let v = serde_json::from_str::<serde_json::Value>(&ev.data).ok()?;
+    let n = |x: &serde_json::Value| x.as_u64();
+    match v["type"].as_str().unwrap_or(ev.event.as_str()) {
+        "message_start" => {
+            let u = &v["message"]["usage"];
+            Some(Usage { input: n(&u["input_tokens"]), output: n(&u["output_tokens"]), cache_read: n(&u["cache_read_input_tokens"]), cache_write: n(&u["cache_creation_input_tokens"]) })
+        }
+        "message_delta" => {
+            let u = &v["usage"];
+            u.is_object().then(|| Usage { output: n(&u["output_tokens"]), ..Default::default() })
+        }
+        "response.completed" => {
+            let u = &v["response"]["usage"];
+            u.is_object().then(|| {
+                let cached = n(&u["input_tokens_details"]["cached_tokens"]);
+                Usage { input: n(&u["input_tokens"]).map(|i| i.saturating_sub(cached.unwrap_or(0))), output: n(&u["output_tokens"]), cache_read: cached, cache_write: None }
+            })
+        }
+        _ => None,
+    }
 }
 
 /// What an event means for ARS: answer text, "still thinking", end, or an error.
@@ -134,6 +170,18 @@ mod tests {
         assert!(matches!(err, Delta::Error(ref m) if !m.contains("SECRET")));
         assert_eq!(interpret(&ev("ping", r#"{"type":"ping"}"#)), Delta::Other);
         assert_eq!(interpret(&ev("x", "not json")), Delta::Other);
+    }
+
+    #[test]
+    fn reads_token_counts_only() {
+        let ev = |event: &str, data: &str| SseEvent { event: event.into(), data: data.into() };
+        let start = usage_of(&ev("message_start", r#"{"type":"message_start","message":{"usage":{"input_tokens":120,"cache_read_input_tokens":3000,"cache_creation_input_tokens":0,"output_tokens":1}}}"#)).unwrap();
+        assert_eq!(start, Usage { input: Some(120), output: Some(1), cache_read: Some(3000), cache_write: Some(0) });
+        let delta = usage_of(&ev("message_delta", r#"{"type":"message_delta","usage":{"output_tokens":512}}"#)).unwrap();
+        assert_eq!(delta.output, Some(512));
+        let oa = usage_of(&ev("response.completed", r#"{"type":"response.completed","response":{"usage":{"input_tokens":1000,"output_tokens":50,"input_tokens_details":{"cached_tokens":800}}}}"#)).unwrap();
+        assert_eq!(oa, Usage { input: Some(200), output: Some(50), cache_read: Some(800), cache_write: None });
+        assert_eq!(usage_of(&ev("ping", r#"{"type":"ping"}"#)), None);
     }
 
     #[test]

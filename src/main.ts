@@ -21,6 +21,7 @@ import { wantsScreen } from "./screen-context";
 import { Speaker } from "./speaker";
 import { ENGINES, engineById } from "./tts-engines";
 import { addEntry, formatLog, loadLog, verdict, type SpeedEntry } from "./speedlog";
+import { costReport, recordAnswer } from "./cost";
 import type { Mode } from "./types";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -425,6 +426,7 @@ async function ask(question: string, deep = false): Promise<void> {
           }
         },
       });
+      recordAnswer(localStorage, request.model, res);
       if (my !== gen) return;
       answers.push(res);
       if (!folderAsks.length) break;
@@ -836,6 +838,12 @@ $("voice-check").addEventListener("click", async () => {
   out.hidden = false;
   out.textContent = "Checking…";
   out.textContent = await voiceCheck();
+});
+
+$("api-cost").addEventListener("click", () => {
+  const out = $("check-out");
+  out.hidden = false;
+  out.textContent = costReport(localStorage);
 });
 
 // Speed log: the last answers' timings, shown and copied so Tommy can paste them into a chat.
