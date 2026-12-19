@@ -47,8 +47,11 @@ export class Orb {
     canvas.height = N;
     this.ctx = canvas.getContext("2d")!;
     this.img = this.ctx.createImageData(N, N);
+    // 30 frames a second is plenty for a 64-pixel orb, and every frame the window repaints
+    // costs memory on some Linux graphics drivers (Tommy's NVIDIA laptop, 2026-12-19).
+    let drawn = 0;
     const loop = (now: number) => {
-      this.frame(now);
+      if (now - drawn >= 32) { drawn = now; this.frame(now); }
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);

@@ -414,6 +414,26 @@ fn open_logs() -> Result<(), String> {
     browser::open_logs_folder(&dir)
 }
 
+/// Linux: the orb window draws without the graphics card. Its web process grew by ~250 MB a second
+/// on Tommy's NVIDIA laptop (7.5 GB after 30 s, then WebKit killed it: ExceededMemoryLimit, every
+/// 2-3 minutes), most likely a per-frame buffer leak in WebKitGTK's GPU path while the orb
+/// animates. The orb and the screen overlay don't need the GPU; the boards keep it for 3D.
+/// ARS_ORB_GPU=1 turns this off.
+#[cfg(target_os = "linux")]
+fn without_gpu(win: &tauri::WebviewWindow) {
+    if std::env::var_os("ARS_ORB_GPU").is_some() { return; }
+    use webkit2gtk::{SettingsExt, WebViewExt};
+    let label = win.label().to_string();
+    let _ = win.with_webview(move |wv| {
+        if let Some(settings) = WebViewExt::settings(&wv.inner()) {
+            settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
+            testlog::note("start", &format!("window \"{label}\" draws without the graphics card (memory leak guard)"));
+        }
+    });
+}
+#[cfg(not(target_os = "linux"))]
+fn without_gpu(_win: &tauri::WebviewWindow) {}
+
 /// When a window's web content crashes (Linux: WebKitWebProcess, e.g. in the graphics driver),
 /// write it to the log, tell the orb, and reload the window so ARS keeps working.
 #[cfg(target_os = "linux")]
@@ -564,6 +584,16 @@ fn show_screen_marks(app: AppHandle, w: State<Watch>, overlay_gen: State<Overlay
     }
     let win = app.get_webview_window("screen-overlay").ok_or("Screen overlay unavailable")?;
     let monitor = orb_monitor(&app).ok_or("No screen found")?;
+    // Linux: a window that was never shown has no GDK window yet, and tao's "ignore clicks"
+    // unwraps it: that panicked inside the event loop (Tommy's log, 2026-12-19 16:21) and from
+    // then on no window could be shown or moved. Give it its GDK window first.
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::WidgetExt;
+        let gw = win.gtk_window().map_err(|e| e.to_string())?;
+        gw.realize();
+        if gw.window().is_none() { return Err("Screen overlay not ready".into()); }
+    }
     // Fail closed: never show a fullscreen window unless clicks pass through it.
     win.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
     win.set_focusable(false).map_err(|e| e.to_string())?;
@@ -1102,6 +1132,9 @@ pub fn run() {
             allow_microphone(app.handle());
             for label in ["main", "board", "screen-overlay"] {
                 if let Some(w) = app.get_webview_window(label) { watch_crashes(&w); }
+            }
+            for label in ["main", "screen-overlay"] {
+                if let Some(w) = app.get_webview_window(label) { without_gpu(&w); }
             }
             if let Err(e) = add_tray(app) {
                 eprintln!("ARS: couldn't add the tray icon ({e})");
