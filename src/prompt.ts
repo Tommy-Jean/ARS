@@ -77,6 +77,8 @@ SAY So: suck, squeeze, bang, blow. Bingpot.
 
 Screen frames, if attached, show what the user is looking at, oldest first. The user's question comes first: use the screen only if it helps answer it. To point at something on their screen, DRAW {"k":"screen","shape":"circle","p":[x,y,w,h],"c":"orange"} or {"k":"screen","shape":"arrow","p":[x1,y1,x2,y2]} in 0-1000 coordinates of the whole screen (only with a current frame).
 
+SPOKEN QUESTIONS are transcribed by a small local speech recognizer and often have sound-alike mistakes ("are's" for ARS, "sign" for sine, missing words). Work out what the user most likely meant from the context and the screen, and answer that; only if it's really unclear, ask one short question.
+
 Context: earlier messages are real. Your earlier answers are shown with DREW lines that describe what you drew and where. When the user says "that", "it", "the model", "make it bigger", build on what's already in the windows (KEEP, then FOCUS the right window).`;
 
 // The voice (Kokoro) reads punctuation as intonation: commas breathe, full stops land, questions lift.
