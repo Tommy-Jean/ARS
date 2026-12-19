@@ -19,6 +19,7 @@ import { answerDiagnostics, runAnswer, type Answer } from "./session";
 import { DEFAULT_PERSONA, loadSettings, discardLegacyKey, MODEL_ID, saveSettings } from "./settings";
 import { wantsScreen } from "./screen-context";
 import { Speaker } from "./speaker";
+import { intentOf, isEcho } from "./intents";
 import { ENGINES, engineById } from "./tts-engines";
 import { addEntry, formatLog, loadLog, verdict, type SpeedEntry } from "./speedlog";
 import { costReport, recordAnswer } from "./cost";
@@ -256,6 +257,116 @@ async function ensureWatching(): Promise<void> {
   }
 }
 
+// --- conversation mode: talk over ARS, follow up without "Hey ARS" ------------------------------
+/** The last sentences ARS said (to ignore its own voice coming back through the mic). */
+const recentSpoken: string[] = [];
+/** The SAY lines of the last answer, with their {id} markers, for "say that again". */
+let lastSays: string[] = [];
+let tailTimer = 0;
+const CONVERSATION_TAIL_MS = 4000;
+
+function conversationOn(): boolean {
+  return settings.conversation !== false && mic.running && mic.recognizerReady;
+}
+/** ARS starts answering: keep listening the whole time (strictly, since its own voice is playing). */
+function beginConversation(): void {
+  if (!conversationOn()) return;
+  clearTimeout(tailTimer);
+  mic.strict = true;
+  if (!mic.conversing) mic.startConversation(heard);
+}
+/** ARS finished: keep listening ~4 s for a follow-up, then back to "Hey ARS". */
+function conversationTail(): void {
+  if (!mic.conversing) return;
+  mic.strict = false;
+  clearTimeout(tailTimer);
+  statusEl.textContent = "listening for a follow-up…";
+  tailTimer = window.setTimeout(() => {
+    if (!speaker.speaking && !inflight && !speaker.paused && !listening) mic.stopConversation();
+  }, CONVERSATION_TAIL_MS);
+}
+function endConversation(): void {
+  clearTimeout(tailTimer);
+  mic.stopConversation();
+}
+
+/** Something was said while ARS talked or just after: pause, go on, stop, repeat, clear, or a new question. */
+function heard(text: string): void {
+  if (listening) return;
+  const intent = intentOf(text);
+  const control = intent === "pause" || intent === "resume" || intent === "stop";
+  if (!control && speaker.speaking && !speaker.paused && isEcho(text, recentSpoken)) return; // its own voice
+  if (intent === "noise") return;
+  clearTimeout(tailTimer);
+  if (intent === "pause") {
+    if (!speaker.speaking && !inflight) return;
+    speaker.pause();
+    mic.strict = false;
+    setOrb("listening");
+    show("Paused.", "say “go” when you're ready");
+    return;
+  }
+  if (intent === "resume") {
+    if (!speaker.paused) return;
+    speaker.resume();
+    mic.strict = true;
+    setOrb("speaking");
+    statusEl.textContent = "explaining";
+    return;
+  }
+  if (intent === "stop") {
+    mic.cancelQuestion();
+    cancel();
+    endConversation();
+    setOrb("idle");
+    bubble.hidden = true;
+    return;
+  }
+  if (intent === "replay") return replay();
+  if (intent === "clear") return clearBoards();
+  askedAt = performance.now();
+  void ask(text);
+}
+
+/** "Say that again": the last part of the answer, from the voice ARS already made (no new API call), with its pointing. */
+function replay(): void {
+  const lines = lastSays.length <= 5 ? lastSays.slice() : lastSays.slice(-3);
+  if (!lines.length) return;
+  cancel();
+  const my = gen;
+  const again = new Choreographer(
+    speaker,
+    () => {},
+    () => performance.now(),
+    () => {},
+    (t) => { if (my === gen) { setOrb("speaking"); show(splitMarkers(t).text, "again"); } },
+    () => {
+      if (my !== gen || speaker.speaking) return;
+      setOrb("idle");
+      hideSoon();
+      conversationTail();
+    },
+  );
+  again.onPoint = (id) => { if (my === gen) pointAtDrawing(id); };
+  choreo = again;
+  beginConversation();
+  for (const l of lines) again.say(l);
+  again.finish();
+}
+
+/** "Clear it": the windows go away (back into the orb); the conversation stays. */
+function clearBoards(): void {
+  cancel();
+  router.closed(1);
+  for (const b of [1, 2, 3] as Box[]) { boardContent[b] = []; boardIds[b].clear(); }
+  boxChain = boxChain.then(() => "board");
+  void hideBoard().catch(() => {});
+  setOrb("idle");
+  show("Cleared.", "");
+  hideSoon(1500);
+  conversationTail();
+}
+
 // --- asking --------------------------------------------------------------------------------
 function cancel(): void {
   gen++;
@@ -312,6 +423,8 @@ async function ask(question: string, deep = false): Promise<void> {
   cancel();
   latestAudit = "";
   linkBtn.hidden = true;
+  lastSays = [];
+  beginConversation();
   const my = gen;
   // The speed timer starts when the person finished asking.
   const requestedAt = askedAt ?? performance.now();
@@ -411,6 +524,8 @@ async function ask(question: string, deep = false): Promise<void> {
     (text) => {
       if (my !== gen) return;
       text = splitMarkers(text).text;
+      recentSpoken.push(text);
+      if (recentSpoken.length > 4) recentSpoken.shift();
       if (firstPlaybackMs === null) {
         firstPlaybackMs = since();
         timer.voice = firstPlaybackMs;
@@ -423,8 +538,9 @@ async function ask(question: string, deep = false): Promise<void> {
     () => {
       if (my !== gen) return;
       if (responseComplete) { void clearScreenMarks().catch(() => {}); voiceEnded(); }
+      if (speaker.paused) return;
       setOrb(responseComplete ? "idle" : "thinking");
-      if (responseComplete) hideSoon();
+      if (responseComplete) { hideSoon(); conversationTail(); }
       else statusEl.textContent = "Continuing the explanation…";
     },
   );
@@ -492,6 +608,7 @@ async function ask(question: string, deep = false): Promise<void> {
               firstSpokenLine = true;
               show(splitMarkers(cmd.t).text, "Preparing natural voice…");
             }
+            lastSays.push(cmd.t);
             c.say(cmd.t);
           } else if (cmd.k === "note") memory.addNote(cmd.t);
           else if (isScene(cmd)) c.scene(cmd);
@@ -524,6 +641,7 @@ async function ask(question: string, deep = false): Promise<void> {
       window.setTimeout(() => { if (my === gen) void clearScreenMarks().catch(() => {}); }, 1500);
       setOrb("idle");
       hideSoon();
+      conversationTail();
     }
   } catch (e) {
     if (my !== gen || (e as Error).name === "AbortError") return;
@@ -531,6 +649,7 @@ async function ask(question: string, deep = false): Promise<void> {
     void clearScreenMarks().catch(() => {});
     setOrb("error");
     show((e as Error).message, "", true);
+    endConversation();
     toBox("board:status", { text: "error", kind: "error" });
     setDeeper(memory.history().length > 0);
     window.setTimeout(() => orb.mode === "error" && setOrb("idle"), 4000);
@@ -552,6 +671,7 @@ async function talk(): Promise<void> {
     return;
   }
   cancel();
+  endConversation();
   speaker.unlock();
   void ensureWatching();
   listening = true;
@@ -577,7 +697,7 @@ async function talk(): Promise<void> {
 }
 
 mic.onWake = (rest) => {
-  if (listening) return;
+  if (listening || mic.conversing) return;
   void ensureWatching();
   if (rest.split(/\s+/).filter(Boolean).length >= 3) { askedAt = performance.now(); void ask(rest); } // "Hey ARS, what is…" in one go
   else void talk();
@@ -650,6 +770,7 @@ window.addEventListener("keydown", (e) => {
   else {
     mic.cancelQuestion();
     cancel();
+    endConversation();
     setOrb("idle");
     bubble.hidden = true;
   }
@@ -745,6 +866,7 @@ function openSettings(message?: string): void {
   $<HTMLSelectElement>("mode").value = settings.mode;
   $<HTMLInputElement>("rate").value = String(settings.rate);
   $<HTMLInputElement>("wake").checked = settings.wake;
+  $<HTMLInputElement>("conversation").checked = settings.conversation !== false;
   $<HTMLTextAreaElement>("persona").value = settings.persona;
   engineSel.value = engineById(settings.voiceEngine).id;
   fillVoices(engineById(settings.voiceEngine).id, settings.voice);
@@ -816,6 +938,7 @@ settingsForm.addEventListener("submit", async (e) => {
     voiceEngine: engineSel.value,
     voice: voiceSel.value,
     wake: $<HTMLInputElement>("wake").checked,
+    conversation: $<HTMLInputElement>("conversation").checked,
     persona: $<HTMLTextAreaElement>("persona").value.trim() || DEFAULT_PERSONA,
   };
   if (!keyFor(settings.fastModel)) {

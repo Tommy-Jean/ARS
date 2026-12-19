@@ -24,6 +24,28 @@ export class Mic {
   private qSeg = new Segmenter({ silenceMs: 1000, maxMs: 25000, minSpeechMs: 250 });
   private question: { resolve: (a: Float32Array | null) => void; timer: number; heard: boolean } | null = null;
   private busyWake = false;
+  /** Conversation mode: every utterance goes to `conv` (talking over ARS, follow-ups). */
+  private convSeg = new Segmenter({ silenceMs: 700, maxMs: 15000, minSpeechMs: 350 });
+  private conv: ((text: string) => void) | null = null;
+  private convBusy = false;
+  /** While ARS is talking: speech must be clearly louder than its own voice leaking in. */
+  strict = false;
+
+  get conversing(): boolean {
+    return !!this.conv;
+  }
+
+  /** Keep the microphone open and hand over everything said (until stopConversation). */
+  startConversation(on: (text: string) => void): void {
+    if (!this.asrReady) return;
+    this.conv = on;
+    this.convSeg.reset();
+  }
+
+  stopConversation(): void {
+    this.conv = null;
+    this.convSeg.reset();
+  }
 
   get running(): boolean {
     return !!this.stream;
@@ -161,6 +183,19 @@ export class Mic {
     if (this.mode === "question" && this.question) {
       const seg = this.qSeg.push(f);
       if (seg) this.finishQuestion(seg);
+      return;
+    }
+    if (this.conv && this.asrReady) {
+      this.convSeg.strictness = this.strict ? 2.2 : 1;
+      const seg = this.convSeg.push(f);
+      if (seg && !this.convBusy) {
+        this.convBusy = true;
+        const on = this.conv;
+        void this.transcribe(seg).then((text) => {
+          this.convBusy = false;
+          if (text.trim() && this.conv === on) on(text.trim());
+        });
+      }
       return;
     }
     if (!this.wakeEnabled || !this.asrReady || this.busyWake) {

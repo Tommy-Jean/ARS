@@ -37,7 +37,18 @@ export class Speaker implements Voice {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private queue: Item[] = [];
-  private playing: { item: Item; src?: AudioBufferSourceNode; timer?: number } | null = null;
+  private playing: { item: Item; src?: AudioBufferSourceNode; timer?: number; endsAt?: number } | null = null;
+  /** Paused by "wait" / "hold on": audio is suspended and the sentence timer stopped. */
+  private pausedLeft: number | null = null;
+  /** Recently spoken sentences, so "say that again" replays them instantly with no new voice work. */
+  private cache = new Map<string, AudioBuffer>();
+  private cacheKey(text: string): string { return `${this.engine}|${this.voice}|${this.speed}|${text}`; }
+  private remember(text: string, buf: AudioBuffer): void {
+    const k = this.cacheKey(text);
+    this.cache.delete(k);
+    this.cache.set(k, buf);
+    while (this.cache.size > 40) this.cache.delete(this.cache.keys().next().value!);
+  }
   private generationBusy = false;
   private generationStalled = false;
   private nextId = 1;
@@ -132,6 +143,10 @@ export class Speaker implements Voice {
 
   private prefetch(): void {
     if (this.generationBusy || !this.tts || this.state !== "ready") return;
+    for (const i of this.queue) {
+      const hit = !i.buffer && !i.failed && i.text ? this.cache.get(this.cacheKey(i.text)) : undefined;
+      if (hit) { i.buffer = hit; clearTimeout(i.watchdog); }
+    }
     const item = this.queue.slice(0, 2).find(i => !i.failed && !i.buffer && this.playing?.item !== i);
     if (!item) return;
     void this.generate(item.text).then(a => {
@@ -139,6 +154,7 @@ export class Speaker implements Voice {
       const buf = this.audio().createBuffer(1, a.samples.length, a.rate);
       buf.copyToChannel(a.samples as Float32Array<ArrayBuffer>, 0);
       item.buffer = buf;
+      this.remember(item.text, buf);
       clearTimeout(item.watchdog);
     }).catch(e => {
       item.failed = true;
@@ -163,7 +179,7 @@ export class Speaker implements Voice {
       this.analyser.fftSize = 1024;
       this.analyser.connect(this.ctx.destination);
     }
-    if (this.ctx.state === "suspended") void this.ctx.resume().catch(() => {});
+    if (this.ctx.state === "suspended" && this.pausedLeft === null) void this.ctx.resume().catch(() => {});
     return this.ctx;
   }
 
@@ -180,6 +196,7 @@ export class Speaker implements Voice {
   }
 
   private pump(): void {
+    if (this.pausedLeft !== null) { this.prefetch(); return; }
     if (!this.playing) {
       const item = this.queue[0];
       if (!item) return;
@@ -217,7 +234,9 @@ export class Speaker implements Voice {
           }
         }
         // Neither Web Audio nor OS speech events are required to make progress.
-        play.timer = window.setTimeout(() => this.done(item), duration + (play.src ? 3000 : 0));
+        const limit = duration + (play.src ? 3000 : 0);
+        play.endsAt = performance.now() + limit;
+        play.timer = window.setTimeout(() => this.done(item), limit);
         try { item.onStart(duration); } catch (e) { console.warn("ARS sentence callback", e); }
       }
     }
@@ -237,6 +256,34 @@ export class Speaker implements Voice {
 
   /** True if the current sentence is being presented silently with captions. */
   get captionsOnly(): boolean { return !!this.playing && !this.playing.src; }
+
+  get paused(): boolean {
+    return this.pausedLeft !== null;
+  }
+
+  /** "Wait" / "hold on": freeze the voice mid-sentence, keep the place. */
+  pause(): void {
+    if (this.pausedLeft !== null) return;
+    const play = this.playing;
+    this.pausedLeft = play?.endsAt ? Math.max(0, play.endsAt - performance.now()) : 0;
+    if (play) clearTimeout(play.timer);
+    if (this.ctx && this.ctx.state === "running") void this.ctx.suspend().catch(() => {});
+  }
+
+  /** "Go": carry on from exactly where it stopped. */
+  resume(): void {
+    if (this.pausedLeft === null) return;
+    const left = this.pausedLeft;
+    this.pausedLeft = null;
+    if (this.ctx && this.ctx.state === "suspended") void this.ctx.resume().catch(() => {});
+    const play = this.playing;
+    if (play) {
+      const item = play.item;
+      play.endsAt = performance.now() + left;
+      play.timer = window.setTimeout(() => this.done(item), left);
+    }
+    this.pump();
+  }
 
   get speaking(): boolean {
     return !!this.playing || this.queue.length > 0;
@@ -313,6 +360,10 @@ export class Speaker implements Voice {
   }
 
   stop(): void {
+    if (this.pausedLeft !== null) {
+      this.pausedLeft = null;
+      if (this.ctx && this.ctx.state === "suspended") void this.ctx.resume().catch(() => {});
+    }
     const playing = this.playing;
     for (const i of this.queue) clearTimeout(i.watchdog);
     this.queue = [];

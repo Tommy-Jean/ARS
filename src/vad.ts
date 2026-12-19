@@ -19,6 +19,8 @@ export class Segmenter {
   private speechFrames = 0;
   private quietFrames = 0;
   private hot = 0;
+  /** Above 1 while ARS is talking: speech must be that much louder to count (its own voice may leak in). */
+  strictness = 1;
 
   constructor(private o: SegOpts) {}
 
@@ -27,7 +29,7 @@ export class Segmenter {
     let sum = 0;
     for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
     const rms = Math.sqrt(sum / frame.length);
-    const loud = rms > Math.max(0.012, this.floor * 3.2);
+    const loud = rms > Math.max(0.012 * this.strictness, this.floor * 3.2 * this.strictness);
     // The noise floor follows quiet sound quickly and loud sound very slowly.
     this.floor = loud ? this.floor * 0.9995 + rms * 0.0005 : this.floor * 0.95 + rms * 0.05;
 

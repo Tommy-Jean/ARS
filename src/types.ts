@@ -9,5 +9,7 @@ export interface Settings {
   voiceEngine?: string;
   voice: string;
   wake: boolean;
+  /** Conversation mode: talk over ARS and follow up without "Hey ARS" (mic stays open ~4 s after it finishes). */
+  conversation?: boolean;
   persona: string;
 }
