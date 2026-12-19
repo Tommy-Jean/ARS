@@ -18,7 +18,7 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
                                     └──────────────────────────┘    └──────────────────────────┘
  question ─> Rust: key from Credential Manager + relevant screen frames ─> Claude (streaming)
           <─ TITLE, SAY + simple DRAW (window 1) … MODEL + 3D DRAW (window 2) … SAY about the model
-             SAY   → local Kokoro voice, sentence by sentence (next one generated while this one plays)
+             SAY   → local Pocket TTS voice (Jean or Michael), streamed: it starts talking while the sentence is still being made
              DRAW  → queued with its sentence, drawn across exactly the time that sentence takes
              MODEL → window 2 opens at once; its 3D drawing doesn't wait for the voice
 ```
@@ -47,7 +47,8 @@ out loud while it draws the idea (diagrams, animations, and boxes pointing at th
   otherwise ARS shows an "Open site ↗" button.
 - **Shared folders (read-only)**: add folders in Settings with your system's folder picker. ARS can then LIST and READ
   text files inside them (never anywhere else, never writing, never files that look like passwords or keys).
-- **Voice**: Kokoro-82M on your PC, run natively in Rust (George, Fable, Emma, Heart). Continues with captions if the natural voice is temporarily unavailable.
+- **Voice**: Pocket TTS (Kyutai) on your PC, run natively in Rust on the CPU, voices Jean and Michael; Kokoro-82M (George, Fable, Emma, Heart) is the other choice in Settings and the fallback. Continues with captions if the natural voice is temporarily unavailable.
+  Credits: Pocket TTS by Kyutai (CC BY 4.0), ONNX export by KevinAHM (Apache 2.0); voice samples from kyutai/tts-voices (Jean: EARS dataset, CC BY-NC 4.0, non-commercial; Michael: VCTK, CC BY 4.0).
 - **Ears**: Moonshine on your PC, with a voice-activity detector. "Hey ARS" is matched on short local
   transcripts; audio never leaves the PC. Say "Hey ARS, what is…" in one breath, or pause after "Hey ARS".
 - **Screen**: 1 frame/s while watching, in memory only; up to 3 recent frames go with a screen-dependent question only.

@@ -1,5 +1,8 @@
 import { DEEP_MODEL, FAST_MODEL } from "./prompt";
-import { engineById, voiceFor } from "./tts-engines";
+import { DEFAULT_ENGINE, engineById, voiceFor } from "./tts-engines";
+
+/** Bumped when the default voice changes, to move everyone to it once (2 = Pocket TTS). */
+const VOICE_VERSION = 2;
 
 
 export const DEFAULT_PERSONA = `You're a chill friend explaining things over coffee: relaxed, casual, warm, never stiff or lecture-y. A light touch of humour: the odd quip or playful aside, never at the expense of clarity.
@@ -34,8 +37,9 @@ export function loadSettings(store: StorageLike = localStorage): Settings {
     deepModel: model(s.deepModel, DEEP_MODEL),
     rate: typeof s.rate === "number" && s.rate > 0 ? s.rate : 1,
     mode: s.mode === "ideas" ? "ideas" : "teach",
-    voiceEngine: engineById(s.voiceEngine as string).id,
-    voice: voiceFor(s.voiceEngine as string, s.voice),
+    // Voice settings saved before Pocket TTS (no voiceV) move to the new default voice once.
+    voiceEngine: s.voiceV === VOICE_VERSION ? engineById(s.voiceEngine as string).id : DEFAULT_ENGINE,
+    voice: s.voiceV === VOICE_VERSION ? voiceFor(s.voiceEngine as string, s.voice) : engineById(DEFAULT_ENGINE).defaultVoice,
     wake: s.wake !== false,
     conversation: s.conversation !== false,
     freedom: s.freedom === true,
@@ -46,7 +50,7 @@ export function loadSettings(store: StorageLike = localStorage): Settings {
 /** Saves models, style and voice speed only. The API key never goes into web storage. */
 export function saveSettings(s: Settings, store: StorageLike = localStorage): void {
   try {
-    store.setItem(KEY, JSON.stringify({ v: SETTINGS_VERSION, fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode, voiceEngine: s.voiceEngine, voice: s.voice, wake: s.wake, conversation: s.conversation, freedom: s.freedom === true, persona: s.persona }));
+    store.setItem(KEY, JSON.stringify({ v: SETTINGS_VERSION, fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode, voiceEngine: s.voiceEngine, voiceV: VOICE_VERSION, voice: s.voice, wake: s.wake, conversation: s.conversation, freedom: s.freedom === true, persona: s.persona }));
   } catch {
     /* storage full: the settings still apply until ARS restarts */
   }

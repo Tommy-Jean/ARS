@@ -56,6 +56,20 @@ for (const [repo, files] of Object.entries(MODELS)) {
   }
 }
 
+// Pocket TTS (Kyutai, CC BY 4.0; ONNX export by KevinAHM): the default voice, also compiled into
+// the app. ~125 MB. The voices themselves (Jean, Michael) are small files in src-tauri/voices.
+{
+  const repo = "KevinAHM/pocket-tts-onnx";
+  const files = ["flow_lm_main_int8.onnx", "flow_lm_flow_int8.onnx", "mimi_decoder_int8.onnx", "text_conditioner.onnx", "tokenizer.model", "bundle.json"];
+  for (const f of files) {
+    const dest = join("src-tauri/models/pocket", f);
+    if (have(dest)) continue;
+    process.stdout.write(`downloading Pocket voice ${f} … `);
+    await download(`${HF}/${repo}/resolve/main/onnx/english_2026-04/${f}`, dest);
+    console.log(`${(statSync(dest).size / 1e6).toFixed(1)} MB`);
+  }
+}
+
 // Kokoro's voices ship inside the kokoro-js npm package.
 const kokoroDir = dirname(dirname(require.resolve("kokoro-js")));
 for (const v of VOICES) {

@@ -9,7 +9,7 @@ function fakeStorage(initial?: unknown): StorageLike & { raw(): string | null } 
 describe("settings", () => {
   it("moves settings saved by the GPT-only build back to Haiku and Sonnet, keeping everything else", () => {
     const s = loadSettings(fakeStorage({fastModel:"gpt-6.2-sol",deepModel:"gpt-6.2-sol",rate:1.2,voice:"bf_emma",persona:"Be concise"}));
-    expect(s).toEqual({fastModel:"claude-haiku-5-5",deepModel:"claude-sonnet-5-5",rate:1.2,mode:"teach",voiceEngine:"kokoro",voice:"bf_emma",wake:true,conversation:true,freedom:false,persona:"Be concise"});
+    expect(s).toEqual({fastModel:"claude-haiku-5-5",deepModel:"claude-sonnet-5-5",rate:1.2,mode:"teach",voiceEngine:"pocket",voice:"jean",wake:true,conversation:true,freedom:false,persona:"Be concise"});
   });
   it("after that, keeps any Claude or GPT model the user picked", () => {
     const st = fakeStorage();
@@ -22,8 +22,17 @@ describe("settings", () => {
     expect(s.mode).toBe("ideas");
     saveSettings({...s, fastModel:"llama-3"}, st);
     expect(loadSettings(st).fastModel).toBe("claude-haiku-5-5");
-    expect(loadSettings(fakeStorage({voice:"someone_famous"})).voice).toBe("bm_george");
+    expect(loadSettings(fakeStorage({voice:"someone_famous"})).voice).toBe("jean");
+    expect(loadSettings(fakeStorage({voiceV:2,voiceEngine:"pocket",voice:"someone_famous"})).voice).toBe("jean");
     expect(loadSettings(fakeStorage("not an object")).persona).toBe(DEFAULT_PERSONA);
+  });
+  it("moves voices saved before Pocket TTS to Jean once, then keeps the user's choice", () => {
+    expect(loadSettings(fakeStorage({voiceEngine:"kokoro",voice:"bf_emma"}))).toMatchObject({voiceEngine:"pocket",voice:"jean"});
+    const st = fakeStorage();
+    saveSettings({...loadSettings(st), voiceEngine:"kokoro", voice:"bf_emma"}, st);
+    expect(loadSettings(st)).toMatchObject({voiceEngine:"kokoro",voice:"bf_emma"});
+    saveSettings({...loadSettings(st), voiceEngine:"pocket", voice:"michael"}, st);
+    expect(loadSettings(st)).toMatchObject({voiceEngine:"pocket",voice:"michael"});
   });
   it("saveSettings never writes a key", () => {
     const st=fakeStorage({apiKey:"sk-ant-old"});

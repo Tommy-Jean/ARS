@@ -19,7 +19,7 @@ pub struct Tts {
     session: Mutex<Option<Session>>,
 }
 
-fn env() -> Result<&'static ort::environment::Environment, String> {
+pub(crate) fn env() -> Result<&'static ort::environment::Environment, String> {
     static ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
     ENV.get_or_init(|| ort::init().with_name("ars-voice").build().map_err(|e| e.to_string()))
         .as_ref()

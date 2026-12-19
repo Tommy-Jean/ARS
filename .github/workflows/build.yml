@@ -48,6 +48,7 @@ jobs:
           if [ $code -ne 0 ]; then echo "::error::ARS did not quit cleanly (exit $code)"; exit 1; fi
           if ! grep -q "=== END ===" selftest.txt; then echo "::error::ARS self-test did not complete"; exit 1; fi
           if ! grep -q "voice queue: 2/2 completed, 0 caption-only" selftest.txt; then echo "::error::Natural voice playback queue failed"; exit 1; fi
+          if ! grep -q "engine pocket/jean" selftest.txt; then echo "::error::Pocket TTS (Jean) didn't load"; exit 1; fi
           # The scripted lesson: every window got its drawings (boxes 2 and 3 used to stay empty).
           if ! grep -q 'named drawings 1=\[flow,heat\] 2=\[model\] 3=\[flame\]' selftest.txt; then echo "::error::Scripted lesson: drawings didn't reach every window"; exit 1; fi
           # Asking for the 3D model again must not wipe window 1 (Tommy, 2026-12-19).

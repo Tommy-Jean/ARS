@@ -1,7 +1,7 @@
 // The voice engines ARS can speak with. Swapping the voice model is one setting ("Voice engine"):
 // add an engine here (its id, its voices, and how it loads in speaker.ts) and it shows up in Settings.
-// Kokoro is the only engine today and the default. A future Orpheus engine would go here too
-// (Apache-2.0 code, Llama-based weights: ship the Llama licence and credit with it).
+// Pocket TTS (Kyutai) is the default since 2026-12-19: Tommy found Kokoro robotic and picked the
+// voices Jean and Michael. Kokoro stays as the fallback (and for builds without Pocket).
 
 export interface VoiceOption { id: string; name: string }
 
@@ -16,6 +16,16 @@ export interface TtsEngine {
 
 export const ENGINES: readonly TtsEngine[] = [
   {
+    id: "pocket",
+    name: "Pocket TTS (human-sounding, local)",
+    model: "KevinAHM/pocket-tts-onnx",
+    voices: [
+      { id: "jean", name: "Jean · warm, natural (default)" },
+      { id: "michael", name: "Michael · British, clear" },
+    ],
+    defaultVoice: "jean",
+  },
+  {
     id: "kokoro",
     name: "Kokoro (natural, local)",
     model: "onnx-community/Kokoro-82M-v1.0-ONNX",
@@ -29,7 +39,9 @@ export const ENGINES: readonly TtsEngine[] = [
   },
 ];
 
-export const DEFAULT_ENGINE = "kokoro";
+export const DEFAULT_ENGINE = "pocket";
+/** Used when the default engine isn't in this build. */
+export const FALLBACK_ENGINE = "kokoro";
 
 export function engineById(id: string | undefined): TtsEngine {
   return ENGINES.find((e) => e.id === id) ?? ENGINES.find((e) => e.id === DEFAULT_ENGINE)!;

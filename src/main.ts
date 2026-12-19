@@ -831,7 +831,7 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
         publishDiagnostics();
       }
       setOrb("speaking");
-      tlog("say", `+${secs(since())} speaking: "${text}"`);
+      tlog("say", `+${secs(since())} speaking${speaker.captionsOnly ? " (captions only, no voice)" : ` (${speaker.engine}/${speaker.voice}${speaker.stats.firstAudioMs !== undefined ? `, latest sentence: first sound ready ${speaker.stats.firstAudioMs} ms after starting it` : ""})`}: "${text}"`);
       show(text, speaker.captionsOnly ? "natural voice temporarily unavailable · captions" : deep ? "going deeper" : receivedVisual ? "explaining" : "answering");
     },
     () => {
@@ -1421,7 +1421,7 @@ async function selfTest(): Promise<void> {
         });
       }
     });
-    lines.push(`voice queue: ${complete}/2 completed, ${silent} caption-only`);
+    lines.push(`voice queue: ${complete}/2 completed, ${silent} caption-only · engine ${speaker.engine}/${speaker.voice}${speaker.stats.firstAudioMs !== undefined ? ` · first audio ${speaker.stats.firstAudioMs} ms after the sentence arrived` : ""}`);
   } else lines.push("voice queue: unavailable");
   void invoke("selftest_note", { line: "voice checks done" }).catch(() => {});
   lines.push(...(await lessonTest(invoke)));

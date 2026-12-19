@@ -6,6 +6,7 @@ mod secret;
 mod sse;
 mod testlog;
 mod tts;
+mod pocket;
 mod watch;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -956,6 +957,50 @@ async fn tts_run(
     Ok(tauri::ipc::Response::new(tts::to_bytes(&pcm)))
 }
 
+// --- Pocket TTS: the default voice (native, streamed) ------------------------------------------
+
+#[tauri::command]
+fn pocket_available() -> bool {
+    pocket::Pocket::available()
+}
+
+/// Load the Pocket voice and prepare one of its voices. Returns how long that took (ms).
+#[tauri::command]
+async fn pocket_warm(p: State<'_, Arc<pocket::Pocket>>, voice: String) -> Result<u64, String> {
+    let p = p.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || p.warm(&voice)).await.map_err(|e| e.to_string())?
+}
+
+/// Speak a sentence: raw little-endian f32 samples (24 kHz) arrive on `on_audio` piece by piece
+/// as they're made; the answer says how long it took.
+#[tauri::command]
+async fn pocket_say(
+    p: State<'_, Arc<pocket::Pocket>>,
+    text: String,
+    voice: String,
+    on_audio: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) -> Result<serde_json::Value, String> {
+    if text.len() > 2000 {
+        return Err("sentence too long".into());
+    }
+    let p = p.inner().clone();
+    let s = tauri::async_runtime::spawn_blocking(move || {
+        let r = p.speak(&text, &voice, |pcm| on_audio.send(tauri::ipc::InvokeResponseBody::Raw(tts::to_bytes(pcm))).is_ok());
+        // An empty piece marks the end (channel pieces can arrive after the answer).
+        let _ = on_audio.send(tauri::ipc::InvokeResponseBody::Raw(Vec::new()));
+        r
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(serde_json::json!({ "frames": s.frames, "samples": s.samples, "firstAudioMs": s.first_audio_ms, "totalMs": s.total_ms }))
+}
+
+/// Stop the sentence being made (the user interrupted).
+#[tauri::command]
+fn pocket_cancel(p: State<'_, Arc<pocket::Pocket>>) {
+    p.cancel();
+}
+
 /// CI starts the app with ARS_SELFTEST=1 to measure model loading inside the real window.
 #[tauri::command]
 fn selftest_mode() -> bool {
@@ -1109,6 +1154,7 @@ pub fn run() {
         .manage(Freedom(AtomicBool::new(false)))
         .manage(AskGen(Arc::new(AtomicU64::new(0))))
         .manage(Arc::new(tts::Tts::default()))
+        .manage(Arc::new(pocket::Pocket::default()))
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("nav-lock")
                 .on_navigation(|_webview, url| navigation_allowed(url))
@@ -1199,6 +1245,10 @@ pub fn run() {
             tts_available,
             tts_warm,
             tts_run,
+            pocket_available,
+            pocket_warm,
+            pocket_say,
+            pocket_cancel,
             log_start,
             log_write,
             log_heartbeat,
