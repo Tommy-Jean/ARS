@@ -12,7 +12,7 @@ import { activityReport, logAct } from "./activity";
 import { BoxRouter, type Box, type BoxAction } from "./boxes";
 import { Choreographer } from "./choreo";
 import { Memory } from "./memory";
-import { isAction, isScene, splitMarkers, type Cmd, type DrawCmd, type SceneCmd, type ScreenMark } from "./protocol";
+import { COLORS, isAction, isScene, splitMarkers, type Cmd, type DrawCmd, type SceneCmd, type ScreenMark } from "./protocol";
 import { describeDraw } from "./describe";
 import { Mic } from "./mic";
 import { Orb, type OrbMode } from "./orb";
@@ -1503,6 +1503,17 @@ async function lessonTest(invoke: <T>(cmd: string, args?: Record<string, unknown
     const picked = quizAnswer("the fan");
     for (let i = 0; i < 40 && (speaker.speaking || inflight); i++) await sleep(500);
     out.push(`lesson: quiz card ${quizState ? `question ${quizState.n}` : "missing"}, spoken answer ${picked ? "understood" : "NOT understood"}, score ${quizScore.right}/${quizScore.total}`);
+    // Screen mark (Tommy, 2026-12-19 16:21 log): the first circle on his screen panicked the
+    // window loop (overlay not realized) and no window opened again for the rest of the session.
+    await note("lesson 1d: screen mark");
+    let markResult = "shown";
+    await showScreenMarks([{ k: "screen", shape: "circle", p: [200, 200, 300, 160], c: COLORS[0] }]).catch((e) => { markResult = `failed (${(e as Error).message ?? e})`; });
+    await sleep(600);
+    await clearScreenMarks().catch(() => {});
+    await again(["KEEP", "SAY After the circle."], "self-test: after a screen mark");
+    const afterMark = await invoke<string>("selftest_windows");
+    const brokenWins = afterMark.split("\n").filter((l) => /^board/.test(l) && /size 0x0|at 0,0 size/.test(l)).length;
+    out.push(`lesson: screen mark ${markResult}, windows afterwards ${brokenWins ? `BROKEN (${brokenWins} at 0x0)` : "fine"}`);
     const t1 = performance.now();
     await note("replay: starting");
     replay();

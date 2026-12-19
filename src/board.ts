@@ -900,17 +900,24 @@ let onQuizPick: ((n: number, pick: number) => void) | null = null;
 /** A picture of this window for the test log: the drawings, the 3D views and their names. */
 async function snapshot(tag: string): Promise<void> {
   try {
+    // A window with no size (0x0, e.g. after the window loop failed) made drawImage throw
+    // "The object is in an invalid state": say so in the log and still save what we can.
+    const empty = !canvas.width || !canvas.height;
+    if (empty) tlog("ERROR", `this window has no size (${innerWidth}x${innerHeight}, drawing area ${canvas.width}x${canvas.height})`);
     const out = document.createElement("canvas");
-    out.width = canvas.width; out.height = canvas.height + 40;
+    out.width = canvas.width || 480; out.height = (canvas.height || 276) + 40;
     const c = out.getContext("2d")!;
     c.fillStyle = "#120a05"; c.fillRect(0, 0, out.width, out.height);
     c.fillStyle = "#ffc857"; c.font = `600 20px ${FONT}`; c.fillText(titleEl.textContent ?? "", 14, 27);
-    c.drawImage(canvas, 0, 40);
+    if (!empty) c.drawImage(canvas, 0, 40);
     for (const { s3, area } of scenes) {
       const [x, y, w, h] = area;
       const px = x * view.k + view.ox, py = y * view.k + view.oy + 40, pw = w * view.k, ph = h * view.k;
-      if (s3 instanceof Scene3D) s3.drawInto(c, px, py, pw, ph);
-      else { const gl = s3.el.querySelector("canvas"); if (gl) c.drawImage(gl, px, py, pw, ph); }
+      if (!(pw > 0 && ph > 0)) continue;
+      try {
+        if (s3 instanceof Scene3D) s3.drawInto(c, px, py, pw, ph);
+        else { const gl = s3.el.querySelector("canvas"); if (gl && gl.width && gl.height) c.drawImage(gl, px, py, pw, ph); }
+      } catch (e) { tlog("ERROR", `picture of a 3D view failed: ${(e as Error).message}`); }
     }
     if (quiz && !quizEl.hidden) {
       c.fillStyle = "rgba(20,12,5,.96)"; c.fillRect(20, out.height - 150, out.width - 40, 135);

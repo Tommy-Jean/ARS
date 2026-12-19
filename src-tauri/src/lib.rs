@@ -576,7 +576,8 @@ fn clear_screen_marks(app: AppHandle) { clear_overlay(&app); }
 
 #[tauri::command]
 fn show_screen_marks(app: AppHandle, w: State<Watch>, overlay_gen: State<OverlayGen>, marks: Vec<ScreenMark>) -> Result<(), String> {
-    if !w.on.load(Ordering::SeqCst) || !w.annotation_allowed.load(Ordering::SeqCst) {
+    // The self-test draws one circle without watching the screen (it only checks the windows survive).
+    if !selftest_mode() && (!w.on.load(Ordering::SeqCst) || !w.annotation_allowed.load(Ordering::SeqCst)) {
         return Err("No screen context for this question".into());
     }
     if marks.is_empty() || marks.len() > 6 || !marks.iter().all(ScreenMark::valid) {

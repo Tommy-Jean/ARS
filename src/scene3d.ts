@@ -431,7 +431,8 @@ export class Scene3D {
   /** Draw this view (model, names and lines) onto a canvas, for the test log's pictures. */
   drawInto(ctx:CanvasRenderingContext2D,x:number,y:number,w:number,h:number){
     this.controls.update();this.renderer.render(this.scene,this.camera); // same task: the picture isn't cleared yet
-    ctx.drawImage(this.renderer.domElement,x,y,w,h*(this.view.clientHeight/Math.max(1,this.el.clientHeight)));
+    const gl=this.renderer.domElement;
+    if(gl.width&&gl.height)ctx.drawImage(gl,x,y,w,h*(this.view.clientHeight/Math.max(1,this.el.clientHeight)));
     const k=w/Math.max(1,this.viewW);
     ctx.save();ctx.translate(x,y);ctx.scale(k,k);
     ctx.font='12px "Cascadia Mono", Consolas, monospace';ctx.textBaseline="middle";
