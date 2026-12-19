@@ -205,7 +205,20 @@ when the last run did NOT end that way. Plain prose from the model is now spoken
   - 3D labels: names are HTML callouts in columns beside the model with a line to each part (were sprites floating above).
   - Windows are smaller (about a quarter of the screen wide, all the same size): window 1 top right, window 3 under it,
     window 2 to the left of window 1 (`box_size` in lib.rs).
-  - Not done yet: a more natural voice (Tommy finds Kokoro robotic; he hasn't picked local vs cloud yet).
+  - Second test log (same day): 7 answers, 3 drawings, no ids, no {markers}; the orb's web process was killed for memory
+    (ExceededMemoryLimit) and its reload wiped the graph; the quiz was voice only. Fixes: `REMINDER` (prompt.ts) is
+    appended to every question (Haiku follows the last message far better than the long system prompt) and only the
+    last 6 exchanges are sent (it copied its own old voice-only answers). **Automatic pointing** (`autopoint.ts`): when a
+    sentence has no {markers}, ARS finds what it mentions among drawn labels (diagram boxes, plot curves, bars, icons,
+    texts, 3D parts) and circles it at that word; drawings without an id get one (`d7`); `id/part` circles one box,
+    curve or bar (board `partsOf`). **Quiz cards** (`quiz.ts`): `QUIZ {"q","choices","answer"}` shows a card in window
+    3 ("Quiz", `router.quiz()`), clickable or answered by voice ("B", "the second one", the choice's words); ARS decides
+    right/wrong itself, keeps score, and asks the model to explain and ask the next (`answerPrompt`). Memory crash: not
+    fixed yet, watch the `memory` lines.
+  - Voices (Tommy, 2026-12-19): he picked Pocket TTS (Kyutai, CPU, ships in the installer) and Chatterbox-Turbo (GPU,
+    optional download from Hugging Face: Tommy OK'd huggingface.co as a third allowed host, for model downloads only),
+    voices "Jean" and "Michael". This workspace can't reach Hugging Face: test the voices in CI (it can) and fetch the
+    WAVs as artifacts.
 - **Built overnight 2026-12-19 on `claude/ars-full-list` (Tommy said: do the whole list, no stopping). CI-green on Windows +
   Linux, but NOT yet tried by Tommy; anything he reports wrong comes first:**
   - Ubuntu/Wayland: ARS runs through XWayland (`GDK_BACKEND=x11`, set in `prefer_x11_on_wayland` before GTK starts) so

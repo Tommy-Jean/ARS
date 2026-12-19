@@ -52,6 +52,7 @@ jobs:
           if ! grep -q 'named drawings 1=\[flow,heat\] 2=\[model\] 3=\[flame\]' selftest.txt; then echo "::error::Scripted lesson: drawings didn't reach every window"; exit 1; fi
           # Asking for the 3D model again must not wipe window 1 (Tommy, 2026-12-19).
           if ! grep -q 'lesson: 3D again 1=\[flow,heat\] 2=\[model3\]' selftest.txt; then echo "::error::The 3D model again: it wiped window 1 or missed window 2"; exit 1; fi
+          if ! grep -q 'lesson: quiz card question 1, spoken answer understood, score 1/1' selftest.txt; then echo "::error::Quiz card or spoken answer failed"; exit 1; fi
       - uses: actions/upload-artifact@v4
         with:
           name: ARS-windows-installer
@@ -107,3 +108,4 @@ jobs:
           grep -q "=== END ===" selftest.txt
           grep -q 'named drawings 1=\[flow,heat\] 2=\[model\] 3=\[flame\]' selftest.txt
           grep -q 'lesson: 3D again 1=\[flow,heat\] 2=\[model3\]' selftest.txt
+          grep -q 'lesson: quiz card question 1, spoken answer understood, score 1/1' selftest.txt

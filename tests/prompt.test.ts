@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boardContext, buildRequest, DEEP_MODEL, FAST_MODEL, DEEPER_PROMPT, systemText } from "../src/prompt";
+import { boardContext, buildRequest, DEEP_MODEL, FAST_MODEL, DEEPER_PROMPT, REMINDER, systemText } from "../src/prompt";
 
 const settings = { fastModel: FAST_MODEL, deepModel: DEEP_MODEL, rate: 1, mode: "teach" as const, voice: "bm_george", wake: true, persona: "Call the user Tommy. Say Bingpot." };
 
@@ -12,7 +12,7 @@ describe("provider-neutral request", () => {
     expect(r.deep).toBe(false);
     expect(r.max_tokens).toBe(8000);
     expect(Object.keys(r).sort()).toEqual(["deep", "max_tokens", "messages", "model", "system"]);
-    expect(r.messages.at(-1)).toEqual({ role: "user", content: "what is a mutex" });
+    expect(r.messages.at(-1)).toEqual({ role: "user", content: `what is a mutex\n${REMINDER}` });
     const d = buildRequest({ question: DEEPER_PROMPT, history: [], settings, deep: true });
     expect(d.model).toBe("claude-sonnet-5-5");
     expect(d.deep).toBe(true);
@@ -58,10 +58,10 @@ describe("provider-neutral request", () => {
   it("keeps the instructions stable (cacheable) and the conversation bounded and ordered", () => {
     const history = Array.from({ length: 40 }, (_, i) => ({ role: (i % 2 ? "assistant" : "user") as "user" | "assistant", text: `t${i}` }));
     const r = buildRequest({ question: "now", history, settings, deep: false, notes: ["The user is a nursing student"] });
-    expect(r.messages.length).toBeLessThanOrEqual(25);
+    expect(r.messages.length).toBeLessThanOrEqual(13);
     expect(r.messages[0].role).toBe("user");
     expect(r.messages.at(-2)).toEqual({ role: "assistant", content: "t39" });
-    expect(r.messages.at(-1)).toEqual({ role: "user", content: "now" });
+    expect(r.messages.at(-1)).toEqual({ role: "user", content: `now\n${REMINDER}` });
     expect(systemText(r)).toContain("The user is a nursing student");
     expect(systemText(r)).toContain("Call the user Tommy. Say Bingpot.");
     const next = buildRequest({ question: "another", history: [], settings, deep: false });

@@ -3,6 +3,7 @@
 // Everything is treated as untrusted: drawings are clamped and whitelisted, and
 // rendered on a canvas (no HTML or SVG from the model ever reaches the page).
 
+import { parseQuiz, type QuizCmd } from "./quiz";
 import { bounded3, groupId, parseGroups, parseRepeat, parseSections, type Group3, type Repeat3, type Section3 } from "./motion3d";
 
 export const BOARD_W = 1000;
@@ -36,6 +37,7 @@ export type Obj3 = {
 };
 export type ScreenMark = { k: "screen"; shape: "circle" | "arrow"; p: Area; c: Color };
 export type Cmd =
+  | QuizCmd
   | ScreenMark
   | { k: "focus"; box: 1 | 2 | 3 }
   | SimulationCmd
@@ -76,7 +78,7 @@ export type Cmd =
 /** Commands that are not drawn but steer the session. */
 export type SceneCmd = Extract<Cmd, { k: "page" } | { k: "zoom" } | { k: "back" } | { k: "focus" }>;
 /** Commands that act outside the windows (open a site, read a shared folder) or open window 2. */
-export type ActionCmd = Extract<Cmd, { k: "model" } | { k: "open" } | { k: "list" } | { k: "read" } | { k: "resume" } | { k: "pages" } | { k: "create" } | { k: "mkdir" } | { k: "change" } | { k: "delete" }>;
+export type ActionCmd = Extract<Cmd, { k: "model" } | { k: "open" } | { k: "list" } | { k: "read" } | { k: "resume" } | { k: "pages" } | { k: "create" } | { k: "mkdir" } | { k: "change" } | { k: "delete" } | { k: "quiz" }>;
 /** A drawing. `id` names it, so speech can point at it and a later DRAW with the same id replaces it. */
 export type DrawCmd = Exclude<Cmd, { k: "title" } | { k: "keep" } | { k: "say" } | { k: "note" } | SceneCmd | ActionCmd> & { id?: string };
 /** A drawing's name: short, letters, digits, - and _. */
@@ -97,7 +99,7 @@ export function splitMarkers(say: string): { text: string; marks: { id: string; 
   const n = Math.max(1, text.length);
   return { text, marks: raw.map((r) => ({ id: r.id, at: Math.min(1, r.pos / n) })) };
 }
-export const isAction = (c: Cmd): c is ActionCmd => c.k === "model" || c.k === "open" || c.k === "list" || c.k === "read" || c.k === "resume" || c.k === "pages" || c.k === "create" || c.k === "mkdir" || c.k === "change" || c.k === "delete";
+export const isAction = (c: Cmd): c is ActionCmd => c.k === "model" || c.k === "open" || c.k === "list" || c.k === "read" || c.k === "resume" || c.k === "pages" || c.k === "create" || c.k === "mkdir" || c.k === "change" || c.k === "delete" || c.k === "quiz";
 
 export const isScene = (c: Cmd): c is SceneCmd => c.k === "page" || c.k === "zoom" || c.k === "back" || c.k === "focus";
 
@@ -146,7 +148,7 @@ const clean = (s: unknown, max: number) =>
   typeof s === "string" ? s.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "";
 
 export function parseLine(line: string): Cmd | null {
-  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|FOCUS|BACK|NOTE|KEEP|MODEL|OPEN|LIST|READ|RESUME|PAGES|CREATE|MKDIR|CHANGE|DELETE)\b\s*:?\s*(.*)$/i.exec(line);
+  const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|FOCUS|BACK|NOTE|KEEP|MODEL|OPEN|LIST|READ|RESUME|PAGES|CREATE|MKDIR|CHANGE|DELETE|QUIZ)\b\s*:?\s*(.*)$/i.exec(line);
   if (!m) return null;
   const kind = m[1].toUpperCase();
   const rest = m[2].trim();
@@ -158,6 +160,7 @@ export function parseLine(line: string): Cmd | null {
   if (kind === "KEEP") return { k: "keep" };
   if (kind === "NOTE") return rest ? { k: "note", t: clean(rest, 200) } : null;
   if (kind === "SAY") return rest ? { k: "say", t: clean(rest, 600) } : null;
+  if (kind === "QUIZ") return parseQuiz(rest);
   if (kind === "MODEL") return { k: "model", t: clean(rest, 120) || "3D model" };
   if (kind === "OPEN") {
     const url = webUrl(rest);

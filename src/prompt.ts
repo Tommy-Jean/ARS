@@ -37,7 +37,8 @@ THE ORDER (the voice starts on your first SAY, so be quick):
 No 3D for abstract subjects (history, maths, money, code, language). A quick fact or chat can be SAY lines only.
 FIT THE VISUAL TO THE QUESTION: a formula gets the formula written out (math), its parts labelled, then a plot or diagram of what it does; a process gets a graph; numbers get bars; 3D only when shape or movement matters.
 WINDOWS: use as many as the question needs, 1 to 3, decided before your first SAY: MODEL for 3D, ZOOM for a second view or close-up (e.g. the formula in 1, its graph in 3). One window is fine.
-QUIZ: only when the user asks to be quizzed or tested, in any wording. Then KEEP, ask ONE question about what's on the windows, point at it, and stop. Next turn: say if they're right, fix it briefly if not, ask the next one. Never quiz unasked.
+QUIZ: only when the user asks to be quizzed or tested, in any wording. Then KEEP, one short SAY, and ONE line:
+QUIZ {"q":"Which curve grows fastest?","choices":["The straight line","The steep curve","The flat curve"],"answer":1}   2-4 short choices, "answer" = index of the right one (0 = first). It shows as a card with clickable choices; don't read the choices aloud, then stop. ARS tells you what they picked and whether it's right. Never quiz unasked.
 
 Windows are 1000 x 600 boards, origin top-left, dark background; stay inside x 30-970, y 40-570 and don't overlap things. Colours "c": orange, amber, red, blue, green, white, dim.
 
@@ -149,15 +150,22 @@ export function boardContext(slots: NonNullable<BuildArgs["boardSlots"]>): strin
   return `[On screen now: ${parts.join("; ")}. KEEP and FOCUS if this is about the same thing; TITLE for a new subject.]`;
 }
 
+/**
+ * Said again at the end of every question: the fast model follows the last message far better than the
+ * long instructions above (Tommy's test, 2026-12-19: 7 answers, 3 drawings, no names, no pointing).
+ */
+export const REMINDER = `[Reply in the line format. If you explain anything: DRAW in window 1 with every SAY that explains (give each drawing an "id"), and put {id} in the SAY right before you talk about it. A screenshot came: also mark what you mean on the screen. Asked for a quiz: a QUIZ line.]`;
+
 export function buildRequest(a: BuildArgs): NeutralRequest {
   const model = a.deep ? a.settings.deepModel : a.settings.fastModel;
   // Keep a well-formed history: it must start with a user turn.
-  let past = a.history.slice(-24);
+  // The last 6 exchanges: older voice-only answers taught it to stop drawing (it copies its own past answers).
+  let past = a.history.slice(-12);
   while (past.length && past[0].role !== "user") past = past.slice(1);
   const ctx = a.boardSlots?.length ? boardContext(a.boardSlots) : "";
   const messages: NeutralRequest["messages"] = [
     ...past.map((t) => ({ role: t.role, content: t.text })),
-    { role: "user", content: ctx ? `${a.question}\n${ctx}` : a.question },
+    { role: "user", content: `${ctx ? `${a.question}\n${ctx}` : a.question}\n${REMINDER}` },
     ...(a.continuation ?? []).map((t) => ({ role: t.role, content: t.text })),
   ];
   const notes = (a.notes ?? []).filter(Boolean);

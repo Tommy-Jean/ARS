@@ -250,6 +250,19 @@ function clearScenes(): void {
   while (scenes.length) scenes.pop()!.s3.dispose();
 }
 
+// --- parts of a drawing, so speech can point at one box of a diagram or one curve of a plot ------
+/** "flow/i" circles node i of the diagram called flow. Keyed by the drawing's primitives. */
+const partsOf = new WeakMap<Prim[], Record<string, [number, number, number, number]>>();
+const partKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+function withParts(prims: Prim[], parts: Record<string, [number, number, number, number]>): Prim[] {
+  partsOf.set(prims, parts);
+  return prims;
+}
+function ptsBox(pts: Pt[]): [number, number, number, number] {
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+}
+
 // --- compile each command to primitives ------------------------------------------------------
 function textW(s: string, size: number): number {
   ctx.font = `${size}px ${FONT}`;
@@ -319,7 +332,10 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
     case "graph": {
       const L = layoutGraph(c);
       const prims: Prim[] = [];
+      const parts: Record<string, [number, number, number, number]> = {};
       for (const n of L.nodes) {
+        parts[partKey(n.id)] = [n.x, n.y, n.w, n.h];
+        parts[partKey(n.t)] ??= [n.x, n.y, n.w, n.h];
         const outline = roundRectPoints(n.x, n.y, n.w, n.h, Math.min(14, n.h / 3));
         prims.push({ t: "stroke", pts: outline, c: n.c, w: 2.5 });
         prims.push({ t: "fill", path: outline, c: n.c, alpha: 0.12 });
@@ -333,7 +349,7 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
         if (e.pts.length >= 2) prims.push({ t: "stroke", pts: e.pts, c: "amber", w: 2, head: true });
         if (e.t) prims.push({ t: "text", x: e.lx, y: e.ly + 5, s: e.t, c: "amber", size: 15, align: "center", bg: true });
       }
-      return prims;
+      return withParts(prims, parts);
     }
     case "plot": {
       const P = samplePlot(c);
@@ -357,12 +373,17 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
       }
       if (c.xl) prims.push({ t: "text", x: ax + aw, y: y0 - 10, s: c.xl, c: "dim", size: 16, align: "right" });
       if (c.yl) prims.push({ t: "text", x: x0 + 10, y: ay + 14, s: c.yl, c: "dim", size: 16 });
+      const parts: Record<string, [number, number, number, number]> = {};
+      P.curves.forEach((cv, i) => {
+        const all = cv.segs.flat();
+        if (all.length) { const b = ptsBox(all); parts[String(i)] = b; if (cv.t) parts[partKey(cv.t)] = b; }
+      });
       for (const cv of P.curves) {
         for (const seg of cv.segs) prims.push({ t: "stroke", pts: seg, c: cv.c, w: 3 });
         const last = cv.segs.at(-1)?.at(-1);
         if (cv.t && last) prims.push({ t: "text", x: Math.min(last[0], ax + aw - textW(cv.t, 17)) - 4, y: last[1] - 10, s: cv.t, c: cv.c, size: 17 });
       }
-      return prims;
+      return withParts(prims, parts);
     }
     case "bars": {
       const [ax, ay, aw, ah] = c.area;
@@ -370,17 +391,19 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
       const gap = aw / c.data.length;
       const bw = gap * 0.62;
       const prims: Prim[] = [{ t: "stroke", pts: [[ax, ay + ah - 24], [ax + aw, ay + ah - 24]], c: "dim", w: 2 }];
+      const parts: Record<string, [number, number, number, number]> = {};
       c.data.forEach(([label, v], i) => {
         const h = Math.max(0, ((ah - 56) * v) / max);
         const x = ax + gap * i + (gap - bw) / 2;
         const y = ay + ah - 24 - h;
+        parts[String(i)] = parts[partKey(label)] = [x, y - 24, bw, h + 44];
         const outline: Pt[] = [[x, ay + ah - 24], [x, y], [x + bw, y], [x + bw, ay + ah - 24]];
         prims.push({ t: "stroke", pts: outline, c: c.c, w: 2.5 });
         prims.push({ t: "fill", path: [...outline, outline[0]], c: c.c, alpha: 0.35 });
         prims.push({ t: "text", x: x + bw / 2, y: y - 8, s: `${fmt(v)}${c.unit ? ` ${c.unit}` : ""}`, c: "white", size: 15, align: "center" });
         prims.push({ t: "text", x: x + bw / 2, y: ay + ah - 4, s: label, c: "dim", size: 15, align: "center" });
       });
-      return prims;
+      return withParts(prims, parts);
     }
   }
 }
@@ -662,6 +685,7 @@ export function boardBusy(): boolean {
 
 export function resetBoard(title = "…"): void {
   tlog("board", `new page: "${title}"`);
+  hideQuiz();
   generation++;
   highlights = [];
   renderSkips=0;failedPrims=new WeakSet<Prim>();receiveAudit("");
@@ -753,10 +777,13 @@ function drawHighlights(now: number): void {
 }
 
 /** ARS says "{fan}": circle the drawing called fan (finished or still being drawn). */
-export function pointAt(id: string): boolean {
+export function pointAt(fullId: string): boolean {
+  // "flow/i": one part (a diagram box, a curve, a bar) of the drawing called flow.
+  const [id, part] = fullId.split("/");
   const d = [...done].reverse().find((x) => x.id === id);
   const prims = d?.prims ?? (cur?.id === id ? cur.prims : null);
-  const r = prims ? boundsOf(prims) : null;
+  const partRect = prims && part ? partsOf.get(prims)?.[partKey(part)] : undefined;
+  const r = partRect ?? (prims ? boundsOf(prims) : null);
   if (!r) {
     // Maybe it names a part of a 3D model ({piston}): light up that part's name.
     const hit = scenes.some(({ s3 }) => s3 instanceof Scene3D && s3.pointAt(id));
@@ -764,7 +791,7 @@ export function pointAt(id: string): boolean {
     if (hit) { glow(); return true; }
     return false;
   }
-  tlog("point", `{${id}}: circled`);
+  tlog("point", `{${fullId}}: circled${partRect ? " (that part)" : ""}`);
   highlights = highlights.filter((h) => h.who !== "ars");
   highlights.push({ r, t0: performance.now(), who: "ars" });
   glow();
@@ -829,6 +856,47 @@ canvas.addEventListener("pointerup", (e) => {
 export let onPointed: ((p: { rect: Rect; click: boolean; ids: string[]; what: string[] }) => void) | null = null;
 export function setOnPointed(f: typeof onPointed): void { onPointed = f; }
 
+// --- quiz card ----------------------------------------------------------------------------------
+type QuizShow = { n: number; q: string; choices: string[]; answer: number; score: { right: number; total: number } };
+const quizEl = $("quiz");
+let quiz: QuizShow | null = null;
+export function showQuiz(qz: QuizShow): void {
+  quiz = qz;
+  quizEl.replaceChildren();
+  const head = document.createElement("div"); head.className = "qn";
+  head.innerHTML = `<span></span><span></span>`;
+  head.children[0].textContent = `QUESTION ${qz.n}`;
+  head.children[1].textContent = qz.score.total ? `score ${qz.score.right}/${qz.score.total}` : "click or say your answer";
+  const q = document.createElement("div"); q.className = "qq"; q.textContent = qz.q;
+  const grid = document.createElement("div"); grid.className = "qc";
+  qz.choices.forEach((c, i) => {
+    const b = document.createElement("button"); b.type = "button";
+    const letter = document.createElement("b"); letter.textContent = "ABCD"[i];
+    b.append(letter, document.createTextNode(c));
+    b.addEventListener("click", () => { if (markQuiz(i)) onQuizPick?.(qz.n, i); });
+    grid.append(b);
+  });
+  const result = document.createElement("div"); result.className = "qr";
+  quizEl.append(head, q, grid, result);
+  quizEl.hidden = false;
+  tlog("quiz", `card shown: question ${qz.n} "${qz.q}" · ${qz.choices.map((c, i) => `${"ABCD"[i]}) ${c}`).join(" · ")} · right: ${"ABCD"[qz.answer]}`);
+}
+/** Mark a pick on the card: green for right, red for wrong (and the right one in green). False if already answered. */
+export function markQuiz(pick: number): boolean {
+  if (!quiz || quizEl.dataset.done === String(quiz.n)) return false;
+  quizEl.dataset.done = String(quiz.n);
+  const buttons = [...quizEl.querySelectorAll("button")];
+  buttons.forEach((b, i) => { b.disabled = true; if (i === quiz!.answer) b.classList.add("right"); if (i === pick && pick !== quiz!.answer) b.classList.add("wrong"); });
+  const right = pick === quiz.answer;
+  const r = quizEl.querySelector(".qr")!;
+  r.className = `qr ${right ? "right" : "wrong"}`;
+  r.textContent = right ? "✓ Right!" : `✗ Not quite: it's ${"ABCD"[quiz.answer]}`;
+  tlog("quiz", `answer ${"ABCD"[pick]} → ${right ? "right" : "wrong"}`);
+  return true;
+}
+function hideQuiz(): void { quiz = null; quizEl.hidden = true; delete quizEl.dataset.done; }
+let onQuizPick: ((n: number, pick: number) => void) | null = null;
+
 /** A picture of this window for the test log: the drawings, the 3D views and their names. */
 async function snapshot(tag: string): Promise<void> {
   try {
@@ -843,6 +911,15 @@ async function snapshot(tag: string): Promise<void> {
       const px = x * view.k + view.ox, py = y * view.k + view.oy + 40, pw = w * view.k, ph = h * view.k;
       if (s3 instanceof Scene3D) s3.drawInto(c, px, py, pw, ph);
       else { const gl = s3.el.querySelector("canvas"); if (gl) c.drawImage(gl, px, py, pw, ph); }
+    }
+    if (quiz && !quizEl.hidden) {
+      c.fillStyle = "rgba(20,12,5,.96)"; c.fillRect(20, out.height - 150, out.width - 40, 135);
+      c.fillStyle = "#ff9a2e"; c.font = `600 16px ${FONT}`; c.fillText(`QUESTION ${quiz.n}: ${quiz.q}`, 32, out.height - 122);
+      c.font = `15px ${FONT}`;
+      [...quizEl.querySelectorAll("button")].forEach((b, i) => {
+        c.fillStyle = b.classList.contains("right") ? "#7ddc8c" : b.classList.contains("wrong") ? "#ff5a3c" : "#ffe9d2";
+        c.fillText(b.textContent ?? "", 32 + (i % 2) * (out.width / 2 - 20), out.height - 88 + Math.floor(i / 2) * 28);
+      });
     }
     const file = await tlogImage(tag, out.toDataURL("image/png"));
     tlog("picture", file ? `${file}: what this window showed (${done.length} drawings, ${scenes.length} 3D views)` : "couldn't save a picture of this window");
@@ -881,8 +958,12 @@ if (inApp()) {
     }),
     me.listen("ars:ping", () => void emit("ars:board-ready", me.label)),
     me.listen<{ tag: string }>("board:snapshot", (e) => void snapshot(e.payload.tag)),
+    me.listen<QuizShow>("board:quiz", (e) => showQuiz(e.payload)),
+    me.listen<{ pick: number }>("board:quiz-pick", (e) => void markQuiz(e.payload.pick)),
+    me.listen("board:quiz-hide", () => hideQuiz()),
   ];
   setOnPointed((p) => void emit("ars:pointed", { label: me.label, ...p }));
+  onQuizPick = (n, pick) => void emit("ars:quiz-answer", { label: me.label, n, pick });
   // Everything is listening now: tell the orb it can send drawings.
   void Promise.allSettled(listening).then(() => emit("ars:board-ready", me.label));
 }

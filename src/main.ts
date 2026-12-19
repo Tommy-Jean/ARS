@@ -29,6 +29,8 @@ import { addEntry, formatLog, loadLog, verdict, type SpeedEntry } from "./speedl
 import { costReport, recordAnswer } from "./cost";
 import { recallContext, Sessions, wantsRecall, type Session } from "./sessions";
 import type { Mode } from "./types";
+import { findMentions, labelsOf } from "./autopoint";
+import { answerPrompt, matchChoice, LETTERS, type QuizCmd } from "./quiz";
 import { initTestLog, openLogsFolder, secs, setTestLogs, startTestLog, testLogsOn, tlog, tlogNow } from "./testlog";
 
 initTestLog("orb");
@@ -126,7 +128,23 @@ const boardContent: Record<Box, string[]> = { 1: [], 2: [], 3: [] };
 /** Which window holds each named drawing, so "{fan}" in speech points in the right window. */
 const boardIds: Record<Box, Set<string>> = { 1: new Set(), 2: new Set(), 3: new Set() };
 const LABEL: Record<Box, string> = { 1: "board", 2: "board-2", 3: "board-3" };
+/** Every named drawing by its id (what it says, for automatic pointing). */
+const drawnCmds = new Map<string, DrawCmd>();
+let autoIds = 0;
+/** Drawings that carry words get a name if the model gave none, so ARS can point at them. */
+function nameIt(cmd: DrawCmd): void {
+  if (!cmd.id && ["graph", "plot", "bars", "icon", "text", "box", "math", "scene3d", "svg", "sim"].includes(cmd.k)) cmd.id = `d${++autoIds}`;
+}
+/** Automatic pointing: what this sentence mentions among the drawings on screen and the ones about to be drawn. */
+function mentions(text: string, upcoming: DrawCmd[]): { id: string; at: number }[] {
+  const onScreen = ([1, 2, 3] as Box[]).flatMap((b) => [...boardIds[b]]).map((id) => drawnCmds.get(id)).filter((c): c is DrawCmd => !!c);
+  const labels = [...onScreen, ...upcoming].flatMap((c) => labelsOf(c as unknown as { k: string; id?: string } & Record<string, unknown>));
+  const found = findMentions(text, labels);
+  if (found.length) tlog("point", `auto: "${text.slice(0, 80)}" mentions ${found.map((f) => f.target).join(", ")}`);
+  return found.map((f) => ({ id: f.target, at: f.at }));
+}
 function noteDrawn(box: Box, cmds: DrawCmd[]): void {
+  for (const c of cmds) if (c.id && c.k !== "erase") drawnCmds.set(c.id, c);
   sessions.addDraws(liveSession, box, cmds);
   for (const c of cmds) {
     if (c.k === "erase") for (const b of [1, 2, 3] as Box[]) boardIds[b].delete(c.id);
@@ -237,9 +255,54 @@ function visualCheck(tag: string, question: string, raw: string, screen: boolean
   if (draws.length && !named) problems.push("drawings have no names (\"id\"), so nothing can be circled");
   if (says.length >= 2 && !markers) problems.push("no {markers} in what it said, so it circled nothing");
   if (screen && !marks.length) problems.push("a screenshot went with the question but it marked nothing on the screen");
-  if (/\b(quiz|test) me\b|\bquiz\b/i.test(question) && !draws.length) problems.push("QUIZ without anything on screen (no question card, no choices to click)");
+  if (/\b(quiz|test) me\b|\bquiz\b/i.test(question) && !lines.some((l) => /^\s*QUIZ\b/i.test(l))) problems.push("asked for a quiz but no QUIZ card was sent (no question card, no choices to click)");
   tlog("check", `${tag}: ${says.length} sentences, ${draws.length} drawings (${named} named), ${markers} pointing markers, ${marks.length} screen marks${problems.length ? " · PROBLEMS: " + problems.join("; ") : " · ok"}`);
 }
+
+// --- quiz cards (quiz.ts) ------------------------------------------------------------------------
+let quizState: { n: number; cmd: QuizCmd; box: Box; answered: boolean } | null = null;
+const quizScore = { right: 0, total: 0, n: 0 };
+function showQuizCard(cmd: QuizCmd): void {
+  // The card gets a window of its own ("Quiz"), so it never covers the drawing it asks about;
+  // the explanations keep going to the window that was in use.
+  const prev = router.current;
+  applyBox(router.quiz());
+  const box = router.current;
+  quizState = { n: ++quizScore.n, cmd, box, answered: false };
+  tlog("quiz", `question ${quizState.n} in window ${box}: "${cmd.q}" · ${cmd.choices.map((ch, i) => `${LETTERS[i]}) ${ch}`).join(" · ")} · right: ${LETTERS[cmd.answer]}`);
+  toBox("board:quiz", { n: quizState.n, q: cmd.q, choices: cmd.choices, answer: cmd.answer, score: { right: quizScore.right, total: quizScore.total } });
+  const back = box !== prev ? router.focus(prev) : null;
+  if (back) applyBox(back);
+}
+/** Tommy picked an answer (clicked, or said it): right or wrong is decided here, then ARS explains and asks the next. */
+function quizPicked(pick: number, how: "click" | "voice"): void {
+  const qz = quizState;
+  if (!qz || qz.answered) return;
+  qz.answered = true;
+  quizScore.total++;
+  if (pick === qz.cmd.answer) quizScore.right++;
+  tlog("quiz", `you answered ${LETTERS[pick]} (${how}) → ${pick === qz.cmd.answer ? "RIGHT" : "wrong"} · score ${quizScore.right}/${quizScore.total}`);
+  if (how === "voice") void emitTo(LABEL[qz.box], "board:quiz-pick", { pick }).catch(() => {});
+  askedAt = performance.now();
+  void ask(answerPrompt(qz.n, qz.cmd, pick, quizScore), false, `${LETTERS[pick]}) ${qz.cmd.choices[pick]}`);
+}
+/** Is what Tommy just said his answer to the open quiz question? */
+function quizAnswer(text: string): boolean {
+  const qz = quizState;
+  if (!qz || qz.answered) return false;
+  const pick = matchChoice(text, qz.cmd.choices);
+  tlog("quiz", pick >= 0 ? `"${text}" = answer ${LETTERS[pick]}` : `"${text}" isn't one of the answers: treated as a question`);
+  if (pick < 0) return false;
+  quizPicked(pick, "voice");
+  return true;
+}
+function endQuiz(): void {
+  quizState = null;
+  quizScore.right = quizScore.total = quizScore.n = 0;
+}
+if (inApp()) void onEvent<{ label: string; n: number; pick: number }>("ars:quiz-answer", (e) => {
+  if (quizState?.n === e.payload.n) quizPicked(e.payload.pick, "click");
+});
 
 /** Every open window saves a picture of itself into the test log (end of an answer). */
 function snapshotBoards(tag: string): void {
@@ -268,7 +331,9 @@ const pendingPoints = new Map<string, number>();
 /** ARS's speech reached "{id}": circle that drawing, in whichever window holds it. */
 function pointAtDrawing(id: string): void {
   if (!inApp()) return;
-  const box = ([1, 2, 3] as Box[]).find((b) => boardIds[b].has(id));
+  // "flow/i" points at part i of the drawing called flow.
+  const base = id.split("/")[0];
+  const box = ([1, 2, 3] as Box[]).find((b) => boardIds[b].has(base));
   if (!box) {
     // Its drawing may be on its way (the SAY comes before its DRAW): circle it when it arrives.
     pendingPoints.set(id, performance.now() + 4000);
@@ -297,6 +362,7 @@ function pointedContext(): string {
 
 /** A 3D model drawing: straight to window 2, as soon as it arrives (not timed to speech). */
 function drawInModelWindow(cmd: DrawCmd): void {
+  nameIt(cmd);
   tlog("draw", `window 2 ← ${describeDraw(cmd)}`);
   if (!inApp()) return;
   noteDrawn(2, [cmd]);
@@ -422,6 +488,8 @@ function endConversation(): void {
 /** Something was said while ARS talked or just after: pause, go on, stop, repeat, clear, or a new question. */
 function heard(text: string): void {
   if (listening) { tlog("heard", `"${text}" → ignored (already recording a question)`); return; }
+  // An open quiz question: "B", "the second one", "the steep curve" is the answer.
+  if (quizState && !quizState.answered && !speaker.speaking && quizAnswer(text)) return;
   const intent = intentOf(text);
   const control = intent === "pause" || intent === "resume" || intent === "stop";
   // Its own voice coming back through the mic (this answer's sentences, said or about to be said).
@@ -501,6 +569,7 @@ function replay(): void {
 /** "Clear it": the windows go away (back into the orb); the conversation stays. */
 function clearBoards(): void {
   cancel();
+  endQuiz();
   router.closed(1);
   for (const b of [1, 2, 3] as Box[]) { boardContent[b] = []; boardIds[b].clear(); }
   boxChain = boxChain.then(() => "board");
@@ -635,7 +704,7 @@ let streamFn: StreamFn = askStream;
 
 const sec = (ms: number | null) => (ms === null ? "—" : `${(ms / 1000).toFixed(1)}s`);
 
-async function ask(question: string, deep = false): Promise<void> {
+async function ask(question: string, deep = false, shown?: string): Promise<void> {
   question = question.trim();
   if (!question) return;
   const model = deep ? settings.deepModel : settings.fastModel;
@@ -707,7 +776,7 @@ async function ask(question: string, deep = false): Promise<void> {
   askForm.hidden = true;
   setDeeper(false, deep);
   setOrb("thinking");
-  show(deep ? "Thinking it through…" : `“${question}”`, deep ? settings.deepModel : useScreen ? "using screen context…" : "thinking…");
+  show(deep ? "Thinking it through…" : `“${shown ?? question}”`, deep ? settings.deepModel : useScreen ? "using screen context…" : "thinking…");
   const progressTimer = window.setInterval(() => {
     if (my !== gen || !inflight || firstPlaybackMs !== null) return;
     const seconds = (since() / 1000).toFixed(1);
@@ -724,6 +793,7 @@ async function ask(question: string, deep = false): Promise<void> {
       // In the same ordered chain, so it can't hide window 2 after the new model opens it.
       boxChain = boxChain.then(async (l) => { await hideExtraBoards().catch(() => {}); return l; });
       boardContent[1] = boardContent[2] = boardContent[3] = [];
+      endQuiz();
       liveSession = sessions.begin(pendingTitle ?? "Explanation");
       applyBox(router.start(pendingTitle ?? "Explanation"));
     } else applyBox(router.keep());
@@ -775,6 +845,7 @@ async function ask(question: string, deep = false): Promise<void> {
   );
   choreo = c;
   c.onPoint = (id) => { if (my === gen) pointAtDrawing(id); };
+  c.autoPoint = (text, upcoming) => mentions(text, upcoming);
 
   let first = true;
   let inModel = false;
@@ -863,8 +934,12 @@ async function ask(question: string, deep = false): Promise<void> {
             c.say(cmd.t);
           } else if (cmd.k === "note") memory.addNote(cmd.t);
           else if (isScene(cmd)) c.scene(cmd);
+          else if (cmd.k === "quiz") {
+            ensureBoard();
+            showQuizCard(cmd);
+          }
           else {
-            if (cmd.k !== "screen") receivedVisual = true;
+            if (cmd.k !== "screen") { receivedVisual = true; nameIt(cmd as DrawCmd); }
             c.draw(cmd as DrawCmd);
           }
         },
@@ -950,6 +1025,7 @@ async function talk(): Promise<void> {
     listening = false;
     askedAt = performance.now();
     tlog("heard", text ? `question: "${text}" (transcribed in ${mic.stats.lastMs ?? "?"} ms)` : "nothing heard (8 s of silence, or it couldn't be transcribed)");
+    if (text && quizAnswer(text)) return;
     if (!text) {
       setOrb("idle");
       show("I didn't catch that.", "click the orb or say “Hey ARS” to try again");
@@ -1047,6 +1123,7 @@ eyeBtn.addEventListener("click", async () => {
 deeperBtn.addEventListener("click", goDeeper);
 $("new-topic").addEventListener("click", () => {
   cancel();
+  endQuiz();
   memory.newTopic();
   liveSession = null;
   material = null;
@@ -1419,6 +1496,13 @@ async function lessonTest(invoke: <T>(cmd: string, args?: Record<string, unknown
     await again(["KEEP", "MODEL Jet engine", "SAY Here it is again.", model("model2"), "SAY {piston}The piston moves."], "self-test: show the 3D model again");
     await again(["KEEP", "SAY More detail coming.", model("model3")], "self-test: more detail on the 3D model");
     out.push(`lesson: 3D again ${([1, 2, 3] as Box[]).map((b) => `${b}=[${[...boardIds[b]].join(",")}]`).join(" ")}`);
+    // Quiz card (Tommy, 2026-12-19): a card with choices, a spoken answer, right/wrong decided by ARS.
+    await note("lesson 1c: quiz");
+    await again(["KEEP", "SAY Quiz time.", 'QUIZ {"q":"Which part spins?","choices":["The fan","The nozzle"],"answer":0}'], "self-test: quiz me");
+    streamFn = async (_b, _f, on) => { for (const l of ["KEEP", "SAY Right, the fan spins."]) { on({ t: "text", s: l + "\n" }); await sleep(40); } on({ t: "done" }); };
+    const picked = quizAnswer("the fan");
+    for (let i = 0; i < 40 && (speaker.speaking || inflight); i++) await sleep(500);
+    out.push(`lesson: quiz card ${quizState ? `question ${quizState.n}` : "missing"}, spoken answer ${picked ? "understood" : "NOT understood"}, score ${quizScore.right}/${quizScore.total}`);
     const t1 = performance.now();
     await note("replay: starting");
     replay();

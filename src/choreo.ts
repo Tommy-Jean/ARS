@@ -20,6 +20,8 @@ export class Choreographer {
   private pausedPoints: { left: number; id: string }[] | null = null;
   /** A SAY marker's moment came: point at the drawing with this id. */
   onPoint: (id: string) => void = () => {};
+  /** No {markers} in a sentence: find what it mentions among the drawings (autopoint.ts). */
+  autoPoint: ((text: string, upcoming: DrawCmd[]) => { id: string; at: number }[]) | null = null;
 
   constructor(
     private voice: Voice,
@@ -46,6 +48,7 @@ export class Choreographer {
         seg.ms = ms;
         // "{fan}" in the sentence: circle the fan as the voice gets there.
         for (const m of marks) this.schedulePoint(m.id, Math.max(0, m.at * ms * 0.92));
+        if (!marks.length && this.autoPoint) for (const m of this.autoPoint(text, seg.draws)) this.schedulePoint(m.id, Math.max(0, m.at * ms * 0.92));
         this.live = seg;
         this.onSentence(text);
         if (seg.draws.length) this.onBatch(seg.draws.splice(0), ms);
