@@ -188,6 +188,30 @@ pub fn memory_line() -> String {
     if let Some(a) = avail { out.push_str(&format!(" · computer has {} MB free", a / 1024)); }
     out
 }
+/// The biggest webview process's resident memory (MB): the one that grows when something leaks.
+#[cfg(target_os = "linux")]
+pub fn biggest_webview_mb() -> u64 {
+    let me: u32 = std::fs::read_to_string(format!("{PROC_DIR}/self/status")).ok()
+        .and_then(|t| t.lines().find(|l| l.starts_with("Pid:")).and_then(|l| l[4..].trim().parse().ok()))
+        .unwrap_or(0);
+    let mut best = 0;
+    if let Ok(rd) = std::fs::read_dir(PROC_DIR) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let pid = e.file_name().to_string_lossy().into_owned();
+            if !pid.chars().all(|c| c.is_ascii_digit()) { continue; }
+            let Ok(text) = std::fs::read_to_string(format!("{PROC_DIR}/{pid}/status")) else { continue };
+            let field = |k: &str| text.lines().find(|l| l.starts_with(k)).map(|l| l[k.len()..].trim().to_string());
+            if field("PPid:").and_then(|v| v.parse::<u32>().ok()) != Some(me) { continue; }
+            let kb: u64 = field("VmRSS:").and_then(|v| v.split_whitespace().next().and_then(|n| n.parse().ok())).unwrap_or(0);
+            best = best.max(kb / 1024);
+        }
+    }
+    best
+}
+#[cfg(not(target_os = "linux"))]
+pub fn biggest_webview_mb() -> u64 {
+    0
+}
 #[cfg(not(target_os = "linux"))]
 pub fn memory_line() -> String {
     "memory: not measured on this system".into()

@@ -37,6 +37,8 @@ export class Orb {
     Array.from({ length: 140 }, (_, k) => (k / 140) * Math.PI * 2 + i * 0.7),
   );
   private sparks = Array.from({ length: 40 }, () => [Math.random() * Math.PI * 2, 0.9 + Math.random() * 0.55, Math.random()]);
+  /** Freeze the animation (the memory probe uses it to see whether repainting is what grows). */
+  paused = false;
   private t = 0;
   private spin = 0;
   private glow = 0;
@@ -47,11 +49,12 @@ export class Orb {
     canvas.height = N;
     this.ctx = canvas.getContext("2d")!;
     this.img = this.ctx.createImageData(N, N);
-    // 30 frames a second is plenty for a 64-pixel orb, and every frame the window repaints
-    // costs memory on some Linux graphics drivers (Tommy's NVIDIA laptop, 2026-12-19).
+    // 30 frames a second while it listens, thinks or talks; 10 when idle. Every repaint costs
+    // CPU (and, on Tommy's Ubuntu laptop, possibly memory): the fan got louder the longer ARS ran.
     let drawn = 0;
     const loop = (now: number) => {
-      if (now - drawn >= 32) { drawn = now; this.frame(now); }
+      const every = this.mode === "idle" || this.mode === "error" ? 100 : 32;
+      if (!this.paused && now - drawn >= every) { drawn = now; this.frame(now); }
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);

@@ -23,7 +23,8 @@ export class Mic {
   private waiting = new Map<number, (t: string) => void>();
   private mode: "wake" | "question" = "wake";
   private wakeSeg = new Segmenter({ silenceMs: 450, maxMs: 6000, minSpeechMs: 300 });
-  private qSeg = new Segmenter({ silenceMs: 1000, maxMs: 25000, minSpeechMs: 250 });
+  // 1.6 s of quiet ends a question: at 1 s, a pause mid-sentence cut Tommy off ("open a YouTube video on…").
+  private qSeg = new Segmenter({ silenceMs: 1600, maxMs: 25000, minSpeechMs: 250 });
   private question: { resolve: (a: Float32Array | null) => void; timer: number; heard: boolean } | null = null;
   private busyWake = false;
   /** Conversation mode: every utterance goes to `conv` (talking over ARS, follow-ups). */

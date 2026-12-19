@@ -154,7 +154,7 @@ export function boardContext(slots: NonNullable<BuildArgs["boardSlots"]>): strin
  * Said again at the end of every question: the fast model follows the last message far better than the
  * long instructions above (Tommy's test, 2026-12-19: 7 answers, 3 drawings, no names, no pointing).
  */
-export const REMINDER = `[Reply in the line format. If you explain anything: DRAW in window 1 with every SAY that explains (give each drawing an "id"), and put {id} in the SAY right before you talk about it. A screenshot came: also mark what you mean on the screen. Asked for a quiz: a QUIZ line.]`;
+export const REMINDER = `[Reply in the line format. If you explain anything: DRAW with every SAY that explains (give each drawing an "id" inside its JSON), and put {id} in the SAY right before you talk about it. {id} must name a drawing that is already in a window or that you draw in this answer, or a part of one ({cycle/u}). A follow-up with a new idea gets a new drawing: KEEP and draw it beside the old one, or a new page. A screenshot came: also mark what you mean on the screen. Asked for a quiz: a QUIZ line.]`;
 
 export function buildRequest(a: BuildArgs): NeutralRequest {
   const model = a.deep ? a.settings.deepModel : a.settings.fastModel;

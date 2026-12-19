@@ -326,12 +326,29 @@ function openModelWindow(title: string): void {
     return prev;
   });
 }
+/** "u" → "cycle/u": the drawing on a window that has a part with that id or that name. */
+function partOwner(id: string): string | null {
+  const k = id.toLowerCase();
+  for (const [did, c] of drawnCmds) {
+    if (![1, 2, 3].some((b) => boardIds[b as Box].has(did))) continue;
+    if (c.k === "graph") {
+      const n = c.nodes.find((n) => n.id.toLowerCase() === k || n.t.toLowerCase() === k);
+      if (n) return `${did}/${n.id}`;
+    }
+  }
+  return null;
+}
 /** Names the voice reached before their drawing existed (the SAY comes before its DRAW): id -> deadline. */
 const pendingPoints = new Map<string, number>();
 /** ARS's speech reached "{id}": circle that drawing, in whichever window holds it. */
 function pointAtDrawing(id: string): void {
   if (!inApp()) return;
   // "flow/i" points at part i of the drawing called flow.
+  if (!id.includes("/") && ![1, 2, 3].some((b) => boardIds[b as Box].has(id))) {
+    // A part named on its own ({u} for the node "u" of the diagram "cycle"): find its drawing.
+    const owner = partOwner(id);
+    if (owner) { tlog("point", `{${id}} is part of a drawing: ${owner}`); id = owner; }
+  }
   const base = id.split("/")[0];
   const box = ([1, 2, 3] as Box[]).find((b) => boardIds[b].has(base));
   if (!box) {
@@ -1655,16 +1672,60 @@ mic.onAsrState = (ok, detail) => {
     mic.wakeEnabled = false;
   }
   readyCheck();
+  // Once per run, 20 s after the ears are ready (not in the CI self-test, which is never idle).
+  void import("@tauri-apps/api/core")
+    .then(({ invoke }) => invoke<boolean>("selftest_mode"))
+    .then((test) => { if (!test) window.setTimeout(() => void memoryProbe(), 20_000); })
+    .catch(() => {});
 };
 
 mic.onDebug = (m) => tlog("mic", m);
+
+/** Once per run, when ARS is idle: does the memory growth stop when the orb stops repainting, or
+ *  when the microphone is closed? (Tommy's laptop: +3 GB every 30 s in the orb window's process.)
+ *  The answer goes in the log as "memory probe" lines. */
+async function memoryProbe(): Promise<void> {
+  if (!inApp()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  const mb = () => invoke<number>("webview_memory_mb").catch(() => 0);
+  const idle = () => orb.mode === "idle" && !speaker.speaking && !inflight && !mic.conversing;
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  for (let i = 0; i < 120 && !idle(); i++) await wait(1000);
+  if (!idle()) { tlog("memory", "probe skipped (ARS was busy)"); return; }
+  const phase = async (name: string, ms: number): Promise<string> => {
+    const a = await mb();
+    await wait(ms);
+    const b = await mb();
+    return `${name}: ${b - a >= 0 ? "+" : ""}${b - a} MB in ${ms / 1000} s (now ${b} MB)`;
+  };
+  const results: string[] = [];
+  results.push(await phase("everything running", 15_000));
+  orb.paused = true;
+  results.push(await phase("orb animation stopped", 15_000));
+  orb.paused = false;
+  if (!idle()) { tlog("memory", `probe · ${results.join(" · ")} · stopped early (ARS got busy)`); return; }
+  const micWasOn = settings.wake;
+  mic.stop();
+  results.push(await phase("microphone closed", 15_000));
+  if (micWasOn) await startMic();
+  results.push(await phase("everything running again", 15_000));
+  tlog("memory", `probe · ${results.join(" · ")}`);
+}
 
 void (async () => {
   logPath = await startTestLog();
   // The watchdog in Rust logs it if these stop (the orb window froze).
   if (inApp()) window.setInterval(() => { void import("@tauri-apps/api/core").then(({ invoke }) => invoke("log_heartbeat")).catch(() => {}); }, 3000);
-  // Windows left open by an orb window that crashed and reloaded: this orb doesn't know them, so close them.
-  void hideBoard().catch(() => {});
+  // The orb window crashed and reloaded (Tommy's log 2026-12-19 17:25: out of memory): it lost
+  // what was on the windows. Bring back the topic it was on (windows + conversation) instead of
+  // starting blank; otherwise close windows this orb doesn't know.
+  const starts = inApp() ? await import("@tauri-apps/api/core").then(({ invoke }) => invoke<number>("orb_starts")).catch(() => 1) : 1;
+  const lastTopic = sessions.all().at(-1);
+  await hideBoard().catch(() => {});
+  if (starts > 1 && lastTopic && Date.now() - lastTopic.updatedAt < 20 * 60_000) {
+    tlog("start", `the orb restarted after a crash: bringing back "${lastTopic.title}" (its windows and the conversation)`);
+    restoreSession(lastTopic);
+  }
   tlog("start", `ARS started · ${navigator.userAgent} · screen ${screen.width}x${screen.height} @${window.devicePixelRatio}x · model ${settings.fastModel} (deep ${settings.deepModel}) · voice ${settings.voiceEngine}/${settings.voice} · wake ${settings.wake ? "on" : "off"} · conversation ${settings.conversation !== false ? "on" : "off"} · computer freedom ${settings.freedom ? "on" : "off"}`);
   setOrb("loading");
   speaker.load();

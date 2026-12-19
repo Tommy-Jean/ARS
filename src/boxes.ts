@@ -41,7 +41,7 @@ export class BoxRouter {
     return { box: this.current, reset: title };
   }
 
-  /** The quiz card: always window 3 (under window 1), so the drawing and the 3D model stay visible. */
+  /** The quiz card: always window 3 (the bottom of the right-hand column), so the drawing and the 3D model stay visible. */
   quiz(): BoxAction {
     const reuse = this.titles[3] === "Quiz";
     this.titles[3] = "Quiz";

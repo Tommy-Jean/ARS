@@ -372,7 +372,8 @@ export class Scene3D {
   /** ARS says {piston}: make the callout of that part glow. True if this model has it. */
   pointAt(id:string):boolean{
     const k=slug(id);if(!k)return false;
-    const c=this.callouts.find(c=>c.key===k)??this.callouts.find(c=>c.key.includes(k)||k.includes(c.key));
+    // Partial matches only for real words: "c" must not light up the Crankshaft (Tommy's log 2026-12-19).
+    const c=this.callouts.find(c=>c.key===k)??(k.length>=4?this.callouts.find(c=>(c.key.length>=4&&(c.key.includes(k)||k.includes(c.key)))):undefined);
     if(!c)return false;
     c.hot=performance.now();return true;
   }

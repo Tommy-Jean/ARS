@@ -151,7 +151,7 @@ export function parseLine(line: string): Cmd | null {
   const m = /^\s*(TITLE|SAY|DRAW|PAGE|ZOOM|FOCUS|BACK|NOTE|KEEP|MODEL|OPEN|LIST|READ|RESUME|PAGES|CREATE|MKDIR|CHANGE|DELETE|QUIZ)\b\s*:?\s*(.*)$/i.exec(line);
   if (!m) return null;
   const kind = m[1].toUpperCase();
-  const rest = m[2].trim();
+  let rest = m[2].trim();
   if (kind === "TITLE") return rest ? { k: "title", t: clean(rest, 120) } : null;
   if (kind === "PAGE") return { k: "page", t: clean(rest, 120) };
   if (kind === "ZOOM") return { k: "zoom", t: clean(rest, 120) };
@@ -191,11 +191,16 @@ export function parseLine(line: string): Cmd | null {
     return path ? { k: kind === "LIST" ? "list" : "read", path } : null;
   }
 
+  // A name after the JSON ("DRAW {...} #flow", copied from how windows are described): its id.
+  let tailId: string | undefined;
+  const tail = /\}\s*#([A-Za-z][\w-]{0,30})\s*$/.exec(rest);
+  if (tail) { tailId = tail[1]; rest = rest.slice(0, tail.index + 1); }
   let o: Record<string, unknown>;
   try {
     const v = JSON.parse(rest);
     if (!v || typeof v !== "object" || Array.isArray(v)) return null;
     o = v as Record<string, unknown>;
+    if (tailId && typeof o.id !== "string") o.id = tailId;
   } catch {
     return null;
   }
@@ -215,6 +220,17 @@ function parseDraw(o: Record<string, unknown>): Cmd | null {
       const a = p as Area;
       if (o.shape === "circle" && (a[2] < 5 || a[3] < 5 || a[0] + a[2] > 1000 || a[1] + a[3] > 1000)) return null;
       return {k:"screen",shape:o.shape,p:a,c:color(o.c,"orange")};
+    }
+    case "flow": {
+      // A 3D-only kind used on a flat board (Tommy's log 2026-12-19): draw it as a flowing arrow
+      // along its points rather than throwing the drawing away.
+      const pts = (Array.isArray(o.pts) ? (o.pts as unknown[]) : []).filter(
+        (q): q is [number, number] => Array.isArray(q) && typeof q[0] === "number" && typeof q[1] === "number" && Number.isFinite(q[0]) && Number.isFinite(q[1]));
+      if (pts.length < 2) return null;
+      const c = color(o.c, "blue");
+      if (pts.length === 2) return { k: "arrow", p: [X(pts[0][0]), Y(pts[0][1]), X(pts[1][0]), Y(pts[1][1])], c, w: width(o.w), dash: true };
+      const [a0, m, z] = [pts[0], pts[Math.floor(pts.length / 2)], pts[pts.length - 1]];
+      return { k: "curve", p: [X(a0[0]), Y(a0[1]), X(m[0]), Y(m[1]), X(z[0]), Y(z[1])], c, w: width(o.w), head: true, dash: true };
     }
     case "line":
     case "arrow":

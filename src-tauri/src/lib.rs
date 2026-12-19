@@ -636,9 +636,9 @@ const ANIM_FRAME: Duration = Duration::from_millis(16);
 fn min_size_of(_label: &str) -> LogicalSize<f64> {
     LogicalSize::new(340.0, 230.0)
 }
-/// A box's normal size on the orb's screen. All three boxes are the same size, about a quarter
-/// of the screen wide, so three fit on one side (Tommy, 2026-12-19: "make the windows smaller"):
-/// window 1 top right, window 3 under it, window 2 to the left of window 1.
+/// A box's normal size on the orb's screen. All three boxes are the same size and stack in one
+/// column on the right side, window 1 at the top, 2 under it, 3 under 2 (Tommy's standard,
+/// 2026-12-19 evening: "on the right side, one on top of another, slightly bigger").
 /// Always computed, never read back: on Linux a window that hasn't been shown yet reports 0 x 0
 /// (it only learns its size from the window manager once it's on screen).
 fn full_size(app: &AppHandle, _label: &str) -> tauri::PhysicalSize<u32> {
@@ -650,14 +650,31 @@ fn full_size(app: &AppHandle, _label: &str) -> tauri::PhysicalSize<u32> {
 }
 /// Box size in logical pixels for a screen of `sw` x `sh` logical pixels.
 fn box_size(sw: f64, sh: f64) -> (f64, f64) {
-    let w = (sw * 0.25).clamp(380.0, 620.0);
-    // Two boxes (1 and 3) stack in the right-hand column, below the top margin.
-    let h = (w * 0.66).min((sh - BOX_TOP - 60.0) / 2.0 - BOX_GAP).max(250.0);
+    let w = (sw * 0.30).clamp(400.0, 720.0);
+    // Three boxes stack in the right-hand column, between the top and bottom margins.
+    let h = (w * 0.6).min((sh - BOX_TOP - BOX_BOTTOM - 2.0 * BOX_GAP) / 3.0).max(230.0);
     (w, h)
 }
-/// Window 1's distance from the top of the screen, and the gap between boxes (logical pixels).
-const BOX_TOP: f64 = 90.0;
-const BOX_GAP: f64 = 12.0;
+/// Window 1's distance from the top of the screen, the space kept free at the bottom, and the
+/// gap between boxes (logical pixels).
+const BOX_TOP: f64 = 40.0;
+const BOX_BOTTOM: f64 = 50.0;
+const BOX_GAP: f64 = 10.0;
+#[cfg(test)]
+mod box_tests {
+    use super::*;
+    #[test]
+    fn three_boxes_fit_in_one_column_and_are_bigger_than_before() {
+        for (sw, sh) in [(1920.0, 1080.0), (1920.0, 1200.0), (1366.0, 768.0), (2560.0, 1440.0)] {
+            let (w, h) = box_size(sw, sh);
+            assert!(BOX_TOP + 3.0 * h + 2.0 * BOX_GAP <= sh - BOX_BOTTOM + 0.5 || h == 230.0, "{sw}x{sh}: {w}x{h}");
+            assert!(w <= sw * 0.4);
+        }
+        let (w, h) = box_size(1920.0, 1080.0);
+        assert!(w > 480.0 && h > 316.0, "{w}x{h}");
+    }
+}
+
 fn lerp(a: i32, b: i32, t: f64) -> i32 {
     a + ((b - a) as f64 * t).round() as i32
 }
@@ -829,13 +846,9 @@ async fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
         if let Some(p) = first_to {
             let k = first.scale_factor().unwrap_or(1.0);
             let gap = (BOX_GAP * k) as i32;
-            let left = orb_monitor(&app).map(|m| m.position().x).unwrap_or(0);
-            // Window 2 to the left of window 1; window 3 under window 1. All three on the right side.
-            let to = if n == 2 {
-                PhysicalPosition::new((p.x - s.width as i32 - gap).max(left), p.y)
-            } else {
-                PhysicalPosition::new(p.x, p.y + full_size(&app, "board").height as i32 + gap)
-            };
+            // One column on the right: window 2 under window 1, window 3 under window 2.
+            let step = full_size(&app, "board").height as i32 + gap;
+            let to = PhysicalPosition::new(p.x, p.y + step * (n as i32 - 1));
             pop_from_orb(&app, &win, to, s)?;
         } else {
             let _ = win.set_size(s);
@@ -955,6 +968,19 @@ async fn tts_run(
         .await
         .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(tts::to_bytes(&pcm)))
+}
+
+/// Memory of the biggest webview process (MB), for the leak probe in the log.
+#[tauri::command]
+fn webview_memory_mb() -> u64 {
+    testlog::biggest_webview_mb()
+}
+
+/// How many times the orb window has started in this run (1 = normal; more = it crashed and reloaded).
+#[tauri::command]
+fn orb_starts() -> u32 {
+    static STARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    STARTS.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 // --- Pocket TTS: the default voice (native, streamed) ------------------------------------------
@@ -1246,6 +1272,8 @@ pub fn run() {
             tts_warm,
             tts_run,
             pocket_available,
+            webview_memory_mb,
+            orb_starts,
             pocket_warm,
             pocket_say,
             pocket_cancel,

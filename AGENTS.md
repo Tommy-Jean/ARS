@@ -203,8 +203,9 @@ when the last run did NOT end that way. Plain prose from the model is now spoken
     Tommy's words when they share a recording with ARS's voice; while ARS talks, recordings are cut every 6 s; a
     recording made while the last one is transcribed is queued, not dropped. Real microphone audio still untested.
   - 3D labels: names are HTML callouts in columns beside the model with a line to each part (were sprites floating above).
-  - Windows are smaller (about a quarter of the screen wide, all the same size): window 1 top right, window 3 under it,
-    window 2 to the left of window 1 (`box_size` in lib.rs).
+  - **Window layout standard (Tommy, 2026-12-19 evening): one column on the right side, window 1 at the top, 2 under it,
+    3 under 2**, all the same size, 30% of the screen wide (576x323 on his 1920x1080 logical screen, was 480x316):
+    `box_size` in lib.rs (test `three_boxes_fit_in_one_column_and_are_bigger_than_before`).
   - Second test log (same day): 7 answers, 3 drawings, no ids, no {markers}; the orb's web process was killed for memory
     (ExceededMemoryLimit) and its reload wiped the graph; the quiz was voice only. Fixes: `REMINDER` (prompt.ts) is
     appended to every question (Haiku follows the last message far better than the long system prompt) and only the
@@ -234,6 +235,18 @@ when the last run did NOT end that way. Plain prose from the model is now spoken
     fine`, CI greps it). Same log: the orb's WebKit process grew to 7-11 GB (GPU leak on NVIDIA): orb + overlay now draw
     without the GPU (`HardwareAccelerationPolicy::Never`, `ARS_ORB_GPU=1` to undo) and the orb is capped at 30 fps.
     Window pictures no longer throw on a 0x0 window (they log "this window has no size" instead).
+  - Log 2026-12-19 17:22 (first run with Pocket): the orb window's web process still grew ~3 GB / 30 s from the start,
+    with nothing asked (7.6 GB at 30 s), and was killed at ~15 GB: GPU-off didn't help. Not reproduced here (flat
+    ~200-340 MB at @2x, with a virtual microphone; ears can't load here). Likely the fan noise too. Added: a **memory
+    probe** once per run, 20 s after the ears load, when idle (`memoryProbe` in main.ts): 15 s phases "everything
+    running" / "orb animation stopped" / "microphone closed" / "running again", logged as one `memory probe` line, so
+    the next log says which part grows. The orb draws at 10 fps when idle. After a crash-reload the orb brings back
+    the last topic (windows + conversation) if it was used in the last 20 min (`orb_starts` command).
+    "Gets dumber": rejected drawings (`DRAW {...} #flow`, copied from the `#id` in window descriptions, now taken as the
+    id; a 2D `{"k":"flow","pts":...}` now becomes a dashed arrow/curve), markers naming graph nodes alone (`{u}` now
+    resolves to `cycle/u` via `partOwner`), 3D names matched by single letters (partial matches need 4+ letters), no
+    drawing on follow-ups (REMINDER now says a new idea gets a new drawing and {id} must exist). A question ends after
+    1.6 s of quiet (was 1 s: cut him off). Thinking for Haiku: not added (latency; the failures were bugs).
 - **Built overnight 2026-12-19 on `claude/ars-full-list` (Tommy said: do the whole list, no stopping). CI-green on Windows +
   Linux, but NOT yet tried by Tommy; anything he reports wrong comes first:**
   - Ubuntu/Wayland: ARS runs through XWayland (`GDK_BACKEND=x11`, set in `prefer_x11_on_wayland` before GTK starts) so
