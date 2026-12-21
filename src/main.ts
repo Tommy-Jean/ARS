@@ -64,6 +64,8 @@ let sharedFolders: string[] = [];
 let inflight: AbortController | null = null;
 /** 1 normally; more after the orb window crashed and reloaded in this run. */
 let orbStartCount = 1;
+/** The memory check is measuring: the memory guard must not restart the orb under it. */
+let probing = false;
 /** When ARS last opened a page for Tommy (the next questions are probably about it). */
 let lastOpenedAt = -Infinity;
 let choreo: Choreographer | null = null;
@@ -1758,7 +1760,7 @@ function memoryGuard(): void {
       if (!now) return;
       baseline ??= now;
       const idle = orb.mode === "idle" && !speaker.speaking && !inflight && !mic.conversing && !mic.recording;
-      if (now - baseline > 4000 && idle && performance.now() > 60_000) {
+      if (now - baseline > 4000 && idle && !probing && performance.now() > 60_000) {
         tlog("memory", `the orb window's process grew to ${now} MB (from ${baseline} MB): restarting it now, while ARS is idle`);
         await invoke("restart_orb_process").catch((e) => tlog("ERROR", `couldn't restart the orb process: ${e}`));
       }
@@ -1774,8 +1776,9 @@ async function memoryProbe(): Promise<void> {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   for (let i = 0; i < 120 && !idle(); i++) await wait(1000);
   if (!idle()) { tlog("memory", "probe skipped (ARS was busy)"); return; }
-  show("Checking memory use for the test log (about 90 s)…", "please stay quiet until it says done");
-  const phase = async (name: string, ms = 15_000): Promise<string> => {
+  show("Checking memory use for the test log (about 1 minute)…", "please stay quiet until it says done");
+  probing = true;
+  const phase = async (name: string, ms = 10_000): Promise<string> => {
     const a = await mb();
     await wait(ms);
     const b = await mb();
@@ -1784,6 +1787,7 @@ async function memoryProbe(): Promise<void> {
   const results: string[] = [];
   const busy = () => !idle();
   const end = (early: boolean) => {
+    probing = false;
     tlog("memory", `probe · ${results.join(" · ")}${early ? " · stopped early (ARS got busy)" : ""}`);
     show(early ? "Memory check stopped (you asked something)." : "Memory check done.", "");
     hideSoon();

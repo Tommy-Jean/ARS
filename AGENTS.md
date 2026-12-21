@@ -249,8 +249,8 @@ when the last run did NOT end that way. Plain prose from the model is now spoken
     1.6 s of quiet (was 1 s: cut him off). Thinking for Haiku: not added (latency; the failures were bugs).
   - Log 2026-12-19 18:14 ("way better"): the orb process still grew ~2.5 GB / 15 s and was killed 3 times in 9 min;
     the topic restore hid it. Probe: stopping the orb animation did NOT stop the growth. Now: the probe has 6 phases
-    (all / orb stopped / sound output paused / mic open but no speech recognition / mic closed / all again), starts
-    5 s after the ears load, says "Checking memory… stay quiet" and "done"; it runs only on the first orb start.
+    (10 s each: all / orb stopped / sound output paused / mic open but no speech recognition / mic closed / all again), starts
+    5 s after the ears load, says "Checking memory… stay quiet" and "done"; it runs only on the first orb start, and the memory guard waits while it runs (on 2026-12-21 the guard restarted the orb mid-probe, so no result).
     **Memory guard**: every 10 s, if the biggest webview process grew 4+ GB since the orb started and ARS is idle (no
     recording), `restart_orb_process` (webkit2gtk `terminate_web_process`, feature v2_34) restarts the orb's process,
     which reloads and restores the topic (tested here). Screen marks: `"shape":"rect"`/`"box"` become a circle around
