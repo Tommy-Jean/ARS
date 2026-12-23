@@ -378,13 +378,14 @@ fn log_start(name: String, tz_min: i64) -> Result<String, String> {
     testlog::note(
         "start",
         &format!(
-            "ARS {} on {} · GDK_BACKEND={:?} XDG_SESSION_TYPE={:?} WAYLAND_DISPLAY set: {} · WEBKIT_DISABLE_DMABUF_RENDERER={:?}",
+            "ARS {} on {} · GDK_BACKEND={:?} XDG_SESSION_TYPE={:?} WAYLAND_DISPLAY set: {} · WEBKIT_DISABLE_DMABUF_RENDERER={:?} JSC_useOMGJIT={:?}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::var("GDK_BACKEND").ok(),
             std::env::var("XDG_SESSION_TYPE").ok(),
             std::env::var_os("WAYLAND_DISPLAY").is_some(),
             std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").ok(),
+            std::env::var("JSC_useOMGJIT").ok(),
         ),
     );
     // Crash reports from the last runs (the system writes them after ARS is gone).
@@ -1164,6 +1165,12 @@ fn prefer_x11_on_wayland() {
     // especially through XWayland. The shared-memory path works everywhere; WebGL still uses the GPU.
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+    // WebKit's top-level WebAssembly optimizer (OMG) leaks gigabytes while the speech recognizer runs
+    // in the orb window. Without it the orb stays under ~720 MB and transcribes about as fast (Tommy's
+    // laptop, 2026-12-23). WebKit's web processes inherit this; start ARS with JSC_useOMGJIT=1 to compare.
+    if std::env::var_os("JSC_useOMGJIT").is_none() {
+        std::env::set_var("JSC_useOMGJIT", "0");
     }
 }
 

@@ -317,6 +317,9 @@ when the last run did NOT end that way. Plain prose from the model is now spoken
     early on Linux (mic.ts: 600 s). graphOptimizationLevel "basic" cut the set-up by ~30%. A native recognizer in Rust
     (like the voice) would fix this for good.
   - `WEBKIT_DISABLE_DMABUF_RENDERER=1` is set on Linux (NVIDIA + WebKitGTK blank windows); WebGL 3D still renders.
+  - `JSC_useOMGJIT=0` is set on Linux (2026-12-23): WebKit's top WebAssembly optimizer leaked 9-18 GB in the orb window
+    while the speech recognizer (WebAssembly) ran. With it off, Tommy's laptop stayed at 660-715 MB for 9.5 minutes and
+    transcribed in 0.65-1.0 s. Don't remove it without a new laptop test; the log's `start` line shows the value.
   - WebKitGTK web storage is ~5 MB per app: keep saved data small (sessions <= 1.5 MB).
   - To test like this: `mutter --wayland --headless --virtual-monitor 1920x1200`, run ARS with WAYLAND_DISPLAY,
     DISPLAY (Xwayland) and XDG_SESSION_TYPE=wayland, `ARS_SELFTEST=1 ARS_SELFTEST_HOLD=30`, inspect with xdotool/xprop
