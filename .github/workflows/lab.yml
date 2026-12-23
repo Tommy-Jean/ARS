@@ -1,0 +1,34 @@
+name: Memory lab
+on: { push: { branches: [claude/memory-lab] } }
+permissions: { contents: read, actions: read }
+jobs:
+  lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { n: silence, mic: silence, s: 330, env: "" }
+          - { n: speech, mic: speech, s: 330, env: "" }
+          - { n: nomic, mic: none, s: 330, env: "" }
+          - { n: speech-noomg, mic: speech, s: 330, env: "JSC_useOMGJIT=0" }
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}", BRANCH: "${{ github.ref_name }}" }
+        run: |
+          git init -q --object-format=sha256 .
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 "https://github.com/${{ github.repository }}" "refs/heads/$BRANCH"
+          git checkout -q --detach FETCH_HEAD
+          gh run download 50866746790 --repo ${{ github.repository }} -n ARS-linux -D art
+          nproc; free -g; ls -R art
+      - run: |
+          cat > in.sh <<'X'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq && apt-get install -y -qq /w/art/deb/*.deb xvfb xauth dbus dbus-x11 pulseaudio pulseaudio-utils procps python3 espeak-ng sox gstreamer1.0-pulseaudio gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libgl1-mesa-dri >/tmp/apt.txt 2>&1 || tail -20 /tmp/apt.txt
+          dpkg -l | grep -E "webkit2gtk-4|javascriptcore" | awk '{print $2,$3}'
+          espeak-ng -w /tmp/s0.wav "I was walking to the store this morning and then it started to rain. So we decided to stay home and watch a movie instead."
+          sox /tmp/s0.wav -r 48000 -c 2 /tmp/speech.wav; sox -n -r 48000 -c 2 /tmp/noise.wav synth 20 pinknoise vol 0.3
+          mkdir -p /lab/out; bash /w/lab/run.sh "$@"
+          X
+          docker run --rm --shm-size=2g --security-opt seccomp=unconfined --cap-add SYS_ADMIN --cap-add SYS_PTRACE -v $PWD:/w ubuntu:26.04 bash /w/in.sh ${{ matrix.n }} ${{ matrix.mic }} ${{ matrix.s }} ${{ matrix.env }}
