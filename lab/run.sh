@@ -27,9 +27,11 @@ while [ $(( $(date +%s)-t0 )) -lt $secs ]; do
       for th in /proc/$p/task/*; do echo "$(awk '{print $14+$15}' $th/stat 2>/dev/null) $(cat $th/comm 2>/dev/null)"; done | sort -rn | head -25 > $out/threads-peak.txt; fi
   done
   echo "$line" >> $out/mem.txt
+  if ! pgrep -x ars >/dev/null; then echo "ARS is gone after $t s"; break; fi
 done
 kill $player $app 2>/dev/null; pkill -x ars; pkill -f WebKit; sleep 2
 cat $HOME/ARS-logs/*/log.txt > $out/log.txt 2>/dev/null
+echo "--- app output"; tail -40 $out/app.txt; tail -5 $out/pa.txt; echo "--- log tail"; tail -25 $out/log.txt | cut -c1-300
 echo "===== $name (mic=$mic $*)"; awk 'NR%4==1' $out/mem.txt; echo "peak: $(cat $out/peak.txt)"; cat $out/threads-peak.txt
 python3 - $out/smaps-peak.txt <<'P'
 import sys,re,collections
