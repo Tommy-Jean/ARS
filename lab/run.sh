@@ -31,7 +31,7 @@ while [ $(( $(date +%s)-t0 )) -lt $secs ]; do
 done
 kill $player $app 2>/dev/null; pkill -x ars; pkill -f WebKit; sleep 2
 cat $HOME/ARS-logs/*/log.txt > $out/log.txt 2>/dev/null
-echo "--- app output"; tail -40 $out/app.txt; tail -5 $out/pa.txt; echo "--- log tail"; tail -25 $out/log.txt | cut -c1-300
+echo "--- app output"; tail -12 $out/app.txt; tail -5 $out/pa.txt; echo "--- log tail"; grep -vE "memory  " $out/log.txt | tail -25 | cut -c1-300
 echo "===== $name (mic=$mic $*)"; awk 'NR%4==1' $out/mem.txt; echo "peak: $(cat $out/peak.txt)"; cat $out/threads-peak.txt
 python3 - $out/smaps-peak.txt <<'P'
 import sys,re,collections

@@ -31,4 +31,4 @@ jobs:
           sox /tmp/s0.wav -r 48000 -c 2 /tmp/speech.wav; sox -n -r 48000 -c 2 /tmp/noise.wav synth 20 pinknoise vol 0.3
           mkdir -p /lab/out; bash /w/lab/run.sh "$@"
           X
-          docker run --rm --shm-size=2g --security-opt seccomp=unconfined --cap-add SYS_ADMIN --cap-add SYS_PTRACE -v $PWD:/w ubuntu:26.04 bash /w/in.sh ${{ matrix.n }} ${{ matrix.mic }} ${{ matrix.s }} ${{ matrix.env }}
+          docker run --rm --shm-size=2g --privileged -v $PWD:/w ubuntu:26.04 bash /w/in.sh ${{ matrix.n }} ${{ matrix.mic }} ${{ matrix.s }} ${{ matrix.env }}
