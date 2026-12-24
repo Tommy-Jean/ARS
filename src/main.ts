@@ -21,14 +21,14 @@ import { answerDiagnostics, runAnswer, type Answer, type StreamFn } from "./sess
 import { DEFAULT_PERSONA, loadSettings, discardLegacyKey, MODEL_ID, saveSettings } from "./settings";
 import { refersToOpenedPage, wantsScreen } from "./screen-context";
 import { Speaker } from "./speaker";
-import { intentOf, isEcho, normalize, stripEcho } from "./intents";
+import { intentOf, isEcho, normalize, stripEcho, wantsDepth } from "./intents";
 const normalizeWords = (t: string) => normalize(t).split(" ").filter(Boolean).length;
+import { applyUiScale } from "./readable";
 import { loadMaterial, materialContext, pagesText, type Material } from "./material";
 import { ENGINES, engineById } from "./tts-engines";
 import { addEntry, formatLog, loadLog, verdict, type SpeedEntry } from "./speedlog";
 import { costReport, recordAnswer } from "./cost";
 import { recallContext, Sessions, wantsRecall, type Session } from "./sessions";
-import type { Mode } from "./types";
 import { findMentions, labelsOf } from "./autopoint";
 import { answerPrompt, matchChoice, LETTERS, type QuizCmd } from "./quiz";
 import { initTestLog, openLogsFolder, secs, setTestLogs, startTestLog, testLogsOn, tlog, tlogNow } from "./testlog";
@@ -48,7 +48,6 @@ const meter = $("meter");
 const askForm = $<HTMLFormElement>("ask-form");
 const askInput = $<HTMLInputElement>("ask");
 const eyeBtn = $<HTMLButtonElement>("eye");
-const deeperBtn = $<HTMLButtonElement>("deeper");
 const settingsForm = $<HTMLFormElement>("settings");
 
 let settings = loadSettings();
@@ -93,6 +92,9 @@ const orb = new Orb($<HTMLCanvasElement>("orb"));
 orb.level = () => (orb.mode === "listening" ? micLevel : speaker.level());
 const setOrb = (m: OrbMode) => (orb.mode = m);
 
+// Bigger captions on bigger desktops (4K at 100%), and again if the orb moves to another monitor.
+applyUiScale();
+window.addEventListener("resize", () => applyUiScale());
 // The window is exactly as big as what's showing, so it never blocks clicks behind it.
 if (inApp()) {
   new ResizeObserver(() => {
@@ -139,6 +141,8 @@ const drawnCmds = new Map<string, DrawCmd>();
 let autoIds = 0;
 /** Drawings that carry words get a name if the model gave none, so ARS can point at them. */
 function nameIt(cmd: DrawCmd): void {
+  // The 3D model always has the same name, so {model} keeps working when it's rebuilt.
+  if (!cmd.id && (cmd.k === "scene3d" || cmd.k === "sim")) cmd.id = "model";
   if (!cmd.id && ["graph", "plot", "bars", "icon", "text", "box", "math", "scene3d", "svg", "sim"].includes(cmd.k)) cmd.id = `d${++autoIds}`;
 }
 /** Automatic pointing: what this sentence mentions among the drawings on screen and the ones about to be drawn. */
@@ -467,12 +471,6 @@ function scene(sc: SceneCmd): void {
   else applyBox(router.page(sc.t || "…"));
 }
 
-function setDeeper(available: boolean, running = false): void {
-  deeperBtn.disabled = !available || running;
-  deeperBtn.title = running ? "Thinking deeper…" : "Go deeper (" + settings.deepModel + ")";
-  toBox("board:deep", { available, running });
-}
-
 function setWatching(on: boolean): void {
   watching = on;
   if (!on) void clearScreenMarks().catch(() => {});
@@ -770,9 +768,11 @@ let streamFn: StreamFn = askStream;
 
 const sec = (ms: number | null) => (ms === null ? "—" : `${(ms / 1000).toFixed(1)}s`);
 
-async function ask(question: string, deep = false, shown?: string): Promise<void> {
+async function ask(question: string, deep?: boolean, shown?: string): Promise<void> {
   question = question.trim();
   if (!question) return;
+  // Asking for more detail, or for a correction, gets the stronger model (it used to be a button).
+  deep ??= wantsDepth(question);
   const model = deep ? settings.deepModel : settings.fastModel;
   if (!keyFor(model)) return openSettings(`Add your ${PROVIDER_NAME[providerOf(model)]} API key to start.`);
   cancel();
@@ -781,7 +781,7 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
   lastSays = [];
   questionNo++;
   const qTag = `q${String(questionNo).padStart(2, "0")}`;
-  tlogNow("QUESTION", `${qTag} ${deep ? "(go deeper) " : ""}"${question}"`);
+  tlogNow("QUESTION", `${qTag} ${deep ? "(more depth) " : ""}"${question}"`);
   beginConversation();
   const my = gen;
   // The speed timer starts when the person finished asking.
@@ -790,7 +790,7 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
   const since = () => Math.round(performance.now() - requestedAt);
   const timer = { clip: null as number | null, voice: null as number | null, window1: null as number | null, model: null as number | null, complete: null as number | null, voiceEnd: null as number | null };
   // Instant first words in ARS's own voice while the answer is on its way.
-  if (!deep && speaker.filler()) timer.clip = since();
+  if (speaker.filler()) timer.clip = since();
   let firstPlaybackMs: number | null = null;
   let firstSpokenLine = false;
   let receivedVisual = false;
@@ -840,7 +840,6 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
   const ctl = new AbortController();
   inflight = ctl;
   askForm.hidden = true;
-  setDeeper(false, deep);
   setOrb("thinking");
   show(deep ? "Thinking it through…" : `“${shown ?? question}”`, deep ? settings.deepModel : useScreen ? "using screen context…" : "thinking…");
   const progressTimer = window.setInterval(() => {
@@ -917,6 +916,8 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
   let inModel = false;
   /** Window 2 was opened for a 3D model during this answer. */
   let modelOpened = false;
+  // The deep model thinks for 10-20 s before its first line: say so instead of going silent.
+  if (deep) c.say("Give me a few seconds, I'll work this one out properly.");
   const answers: Answer[] = [];
   const continuation: Turn[] = [];
   /** The answer explained with voice only: one more round asks for just the drawing (no speech). */
@@ -924,7 +925,7 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
   // "Pull up yesterday's calculus": the saved sessions go with this question only.
   const recall = !deep && wantsRecall(question) ? recallContext(sessions.all()) : null;
   const pointNote = pointedContext();
-  const asked = [question, pointNote, recall?.text, material ? materialContext(material) : ""].filter(Boolean).join("\n");
+  const asked = [question, deep ? DEEPER_PROMPT : "", pointNote, recall?.text, material ? materialContext(material) : ""].filter(Boolean).join("\n");
   const request0 = buildRequest({ question: asked, history: memory.history(), settings, deep, notes: memory.notes(), boardSlots, folders: sharedFolders, freedom: settings.freedom });
   tlog("ask", `request: ${JSON.stringify(request0).length} characters (history ${memory.history().length} turns, notes ${memory.notes().length})`, asked !== question ? `context sent with the question:\n${asked.slice(question.length).trim()}` : undefined);
   try {
@@ -952,8 +953,9 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
           // A 3D model always belongs in window 2 once this answer opened it, even with SAY lines in
           // between (that used to send it to window 1, wiping its drawing and leaving window 2 empty).
           // And a 3D model must never wipe a window that holds a 2D explanation: it gets window 2.
-          if (drawing && !inModel && is3d && !modelOpened && boardContent[router.current].some((d) => !/^3D model|simulation$/.test(d))) {
-            tlog("window", `3D model would have replaced the drawing in window ${router.current}: it goes to window 2 instead`);
+          if (drawing && !inModel && is3d && !modelOpened && boardContent[router.current].length) {
+            // (A second model without a MODEL line used to be drawn on top of the first: Tommy, 2026-12-23.)
+            tlog("window", `3D model without a MODEL line while window ${router.current} has drawings: window 2 is cleared for it`);
             ensureBoard();
             openModelWindow(pendingTitle ?? `3D: ${router.slots().find((x) => x.active)?.title ?? "model"}`);
             modelOpened = true;
@@ -1051,7 +1053,6 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
     tlog("answer", `${qTag} complete`, timeline());
     visualCheck(qTag, question, answers.map((a) => a.raw).join(""), useScreen);
     revealUnnamedScreenMarks(my, answers.map((a) => a.raw).join(""));
-    setDeeper(true);
     if (!speaker.speaking) {
       voiceEnded();
       window.setTimeout(() => { if (my === gen) void clearScreenMarks().catch(() => {}); }, 1500);
@@ -1068,16 +1069,11 @@ async function ask(question: string, deep = false, shown?: string): Promise<void
     show((e as Error).message, "", true);
     endConversation();
     toBox("board:status", { text: "error", kind: "error" });
-    setDeeper(memory.history().length > 0);
     window.setTimeout(() => orb.mode === "error" && setOrb("idle"), 4000);
   } finally {
     clearInterval(progressTimer);
     if (inflight === ctl) inflight = null;
   }
-}
-
-function goDeeper(): void {
-  if (memory.history().length) void ask(DEEPER_PROMPT, true);
 }
 
 // --- talking --------------------------------------------------------------------------------
@@ -1201,14 +1197,12 @@ eyeBtn.addEventListener("click", async () => {
     await ensureWatching();
   }
 });
-deeperBtn.addEventListener("click", goDeeper);
 $("new-topic").addEventListener("click", () => {
   cancel();
   endQuiz();
   memory.newTopic();
   liveSession = null;
   material = null;
-  setDeeper(false);
   router.closed(1);
   boxChain = boxChain.then(() => "board");
   void hideBoard().catch(() => {});
@@ -1250,7 +1244,6 @@ if (inApp()) {
     }
     void talk();
   });
-  void onEvent("ars:deeper", goDeeper);
   void onEvent("ars:cancel", () => {
     cancel();
     setOrb("idle");
@@ -1330,7 +1323,6 @@ function openSettings(message?: string): void {
   for (const u of Object.values(keyUi)) u.input.value = "";
   $<HTMLInputElement>("fast-model").value = settings.fastModel;
   $<HTMLInputElement>("deep-model").value = settings.deepModel;
-  $<HTMLSelectElement>("mode").value = settings.mode;
   $<HTMLInputElement>("rate").value = String(settings.rate);
   $<HTMLInputElement>("wake").checked = settings.wake;
   $<HTMLInputElement>("conversation").checked = settings.conversation !== false;
@@ -1404,7 +1396,6 @@ settingsForm.addEventListener("submit", async (e) => {
   settings = {
     fastModel: $<HTMLInputElement>("fast-model").value.trim() || settings.fastModel,
     deepModel: $<HTMLInputElement>("deep-model").value.trim() || settings.deepModel,
-    mode: $<HTMLSelectElement>("mode").value as Mode,
     rate: Number($<HTMLInputElement>("rate").value) || 1,
     voiceEngine: engineSel.value,
     voice: voiceSel.value,

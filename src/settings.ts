@@ -40,7 +40,6 @@ export function loadSettings(store: StorageLike = localStorage): Settings {
     fastModel: model(s.fastModel, FAST_MODEL),
     deepModel: model(s.deepModel, DEEP_MODEL),
     rate: typeof s.rate === "number" && s.rate > 0 ? s.rate : 1,
-    mode: s.mode === "ideas" ? "ideas" : "teach",
     // Voice settings saved before Pocket TTS (no voiceV) move to the new default voice once.
     voiceEngine: s.voiceV === VOICE_VERSION ? engineById(s.voiceEngine as string).id : DEFAULT_ENGINE,
     voice: s.voiceV === VOICE_VERSION ? voiceFor(s.voiceEngine as string, s.voice) : engineById(DEFAULT_ENGINE).defaultVoice,
@@ -54,7 +53,7 @@ export function loadSettings(store: StorageLike = localStorage): Settings {
 /** Saves models, style and voice speed only. The API key never goes into web storage. */
 export function saveSettings(s: Settings, store: StorageLike = localStorage): void {
   try {
-    store.setItem(KEY, JSON.stringify({ v: SETTINGS_VERSION, fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, mode: s.mode, voiceEngine: s.voiceEngine, voiceV: VOICE_VERSION, voice: s.voice, wake: s.wake, conversation: s.conversation, freedom: s.freedom === true, persona: s.persona }));
+    store.setItem(KEY, JSON.stringify({ v: SETTINGS_VERSION, fastModel: s.fastModel, deepModel: s.deepModel, rate: s.rate, voiceEngine: s.voiceEngine, voiceV: VOICE_VERSION, voice: s.voice, wake: s.wake, conversation: s.conversation, freedom: s.freedom === true, persona: s.persona }));
   } catch {
     /* storage full: the settings still apply until ARS restarts */
   }

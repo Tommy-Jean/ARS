@@ -13,7 +13,6 @@
         <div id="menu">
           <button id="type-btn" title="Type a question" aria-label="Type a question">⌨</button>
           <button id="eye" title="Watch my screen" aria-label="Watch my screen" aria-pressed="false">◉</button>
-          <button id="deeper" title="Go deeper (more reasoning)" aria-label="Go deeper" disabled>✦</button>
           <button id="new-topic" title="New topic (forget this conversation, keep notes)" aria-label="New topic">↺</button>
           <button id="settings-btn" title="Settings" aria-label="Settings">⚙</button>
           <button id="close" title="Quit ARS" aria-label="Quit ARS">✕</button>
@@ -58,7 +57,7 @@
           <div class="two">
             <label>Interactive model <input id="fast-model" list="ars-models" type="text" spellcheck="false" /></label>
             <datalist id="ars-models"><option value="claude-haiku-5-5">Claude Haiku 5.5 (fastest)</option><option value="claude-sonnet-5-5">Claude Sonnet 5.5</option><option value="claude-opus-5-5">Claude Opus 5.5</option><option value="gpt-6.2-sol">GPT-6.2 Sol</option></datalist>
-            <label>Deep model <input id="deep-model" list="ars-models" type="text" spellcheck="false" /></label>
+            <label>Model for more detail <input id="deep-model" list="ars-models" type="text" spellcheck="false" /></label>
           </div>
           <label>Folders ARS can read (read-only)</label>
           <ul id="folders" class="folders"></ul>
@@ -70,9 +69,6 @@
             <textarea id="notes" rows="5" maxlength="12000" spellcheck="false" placeholder="Nothing yet. Tell ARS “remember I'm a nursing student” or “next time, draw more and talk less”."></textarea>
           </label>
           <button type="button" id="forget-notes" hidden>Forget all</button>
-          <label>Style
-            <select id="mode"><option value="teach">Teach me</option><option value="ideas">Think with me</option></select>
-          </label>
           <p class="note">Your keys stay in Windows Credential Manager (or your Linux keyring). Voice and speech recognition run on this PC. Claude (or OpenAI, for GPT models) receives your question, the recent conversation, screen context when it helps, and files ARS reads from the folders you share. Without computer freedom, ARS can never change or delete your files; with it, it asks you first every time.</p>
           <div class="actions"><button type="button" id="cancel-settings">Cancel</button><button type="submit" class="primary">Save</button></div>
         </form>

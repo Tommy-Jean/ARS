@@ -307,6 +307,16 @@ when the last run did NOT end that way. Plain prose from the model is now spoken
   portal (flash, sound, saved file). So on Wayland `start_watch` runs no 1 fps loop; `ask_stream` takes ONE frame when
   the question needs the screen (2026-12-18, Tommy saw ARS "spamming screenshots"). Turning the eye off now sticks:
   asking a question no longer switches watching back on until Tommy clicks the eye again.
+- **After Tommy's Dec 23 evening test (4K laptop, 1920x1080 at 200%):**
+  - Text and windows are sized against the screen, never in fixed pixels: `src/readable.ts` (`--u`, `readableSize`) and
+    `box_size` in lib.rs. Diagrams wrap labels and pick the layout with the biggest text (`layout.ts`). Windows are 42% of
+    the screen wide with one or two open; when window 3 opens all shrink to fit the column (`relayout`). A box he moved
+    or resized is left alone.
+  - The Go deeper button and the Teach me / Think with me setting are gone. Asking for more detail or a correction
+    (`wantsDepth` in intents.ts) goes to the deep model by itself.
+  - A new 3D model always replaces the old one (they were drawn on top of each other) and is always called `model`.
+  - Finished, still 3D models are no longer redrawn constantly; moving ones at 30 fps (laptop fan).
+  - Every 3D model in his logs up to then was Haiku with thinking off (3-12 objects, 2-4 s): that's why they looked wrong.
 - **Linux lessons (2026-12-19, ARS run under GNOME's Mutter, headless Wayland + XWayland, plus Xvfb):**
   - A tao/GTK window that hasn't been shown yet reports outer_size 0 x 0 and a stale position (they're only learned from
     the window manager's configure events). Never size or place a hidden window from its own outer_size: use the design

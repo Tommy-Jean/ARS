@@ -637,24 +637,26 @@ const ANIM_FRAME: Duration = Duration::from_millis(16);
 fn min_size_of(_label: &str) -> LogicalSize<f64> {
     LogicalSize::new(340.0, 230.0)
 }
-/// A box's normal size on the orb's screen. All three boxes are the same size and stack in one
-/// column on the right side, window 1 at the top, 2 under it, 3 under 2 (Tommy's standard,
-/// 2026-12-19 evening: "on the right side, one on top of another, slightly bigger").
+/// A box's size on the orb's screen when the column holds `rows` boxes. They stack in one column on
+/// the right side, window 1 at the top, 2 under it, 3 under 2 (Tommy's standard, 2026-12-19). With one
+/// or two open they're big; when the third opens they all shrink so three fit (2026-12-23: too small on 4K).
 /// Always computed, never read back: on Linux a window that hasn't been shown yet reports 0 x 0
 /// (it only learns its size from the window manager once it's on screen).
-fn full_size(app: &AppHandle, _label: &str) -> tauri::PhysicalSize<u32> {
+fn full_size(app: &AppHandle, rows: u32) -> tauri::PhysicalSize<u32> {
     let (k, mw, mh) = orb_monitor(app)
         .map(|m| (m.scale_factor(), m.size().width as f64, m.size().height as f64))
         .unwrap_or((1.0, 1920.0, 1080.0));
-    let (w, h) = box_size(mw / k, mh / k);
+    let (w, h) = box_size(mw / k, mh / k, rows);
     tauri::PhysicalSize::new((w * k) as u32, (h * k) as u32)
 }
-/// Box size in logical pixels for a screen of `sw` x `sh` logical pixels.
-fn box_size(sw: f64, sh: f64) -> (f64, f64) {
-    let w = (sw * 0.30).clamp(400.0, 720.0);
-    // Three boxes stack in the right-hand column, between the top and bottom margins.
-    let h = (w * 0.6).min((sh - BOX_TOP - BOX_BOTTOM - 2.0 * BOX_GAP) / 3.0).max(230.0);
-    (w, h)
+/// Box size in logical pixels for a screen of `sw` x `sh` logical pixels, with `rows` boxes in the column.
+/// Everything is a share of the screen, so a 4K screen at 100% gets the same picture as one at 200%.
+fn box_size(sw: f64, sh: f64, rows: u32) -> (f64, f64) {
+    let rows = rows.clamp(2, 3) as f64;
+    let room = (sh - BOX_TOP - BOX_BOTTOM - (rows - 1.0) * BOX_GAP) / rows;
+    let w = (sw * 0.42).max(400.0);
+    let h = (w * 0.61).min(room).max(230.0);
+    (w.min(h * 1.78).max(400.0), h)
 }
 /// Window 1's distance from the top of the screen, the space kept free at the bottom, and the
 /// gap between boxes (logical pixels).
@@ -665,14 +667,22 @@ const BOX_GAP: f64 = 10.0;
 mod box_tests {
     use super::*;
     #[test]
-    fn three_boxes_fit_in_one_column_and_are_bigger_than_before() {
-        for (sw, sh) in [(1920.0, 1080.0), (1920.0, 1200.0), (1366.0, 768.0), (2560.0, 1440.0)] {
-            let (w, h) = box_size(sw, sh);
-            assert!(BOX_TOP + 3.0 * h + 2.0 * BOX_GAP <= sh - BOX_BOTTOM + 0.5 || h == 230.0, "{sw}x{sh}: {w}x{h}");
-            assert!(w <= sw * 0.4);
+    fn boxes_fit_in_one_column_and_scale_with_the_screen() {
+        for (sw, sh) in [(1920.0, 1080.0), (1920.0, 1200.0), (1366.0, 768.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            for rows in [2u32, 3] {
+                let (w, h) = box_size(sw, sh, rows);
+                let n = rows as f64;
+                assert!(BOX_TOP + n * h + (n - 1.0) * BOX_GAP <= sh - BOX_BOTTOM + 0.5 || h == 230.0, "{sw}x{sh}/{rows}: {w}x{h}");
+                assert!(w <= sw * 0.43, "{sw}x{sh}/{rows}: {w}x{h}");
+            }
         }
-        let (w, h) = box_size(1920.0, 1080.0);
-        assert!(w > 480.0 && h > 316.0, "{w}x{h}");
+        // Tommy's 4K laptop (1920x1080 at 200%): was 576x323 whatever was open.
+        let (w, h) = box_size(1920.0, 1080.0, 2);
+        assert!(w > 790.0 && h > 480.0, "{w}x{h}");
+        let (w3, h3) = box_size(1920.0, 1080.0, 3);
+        assert!(w3 > 565.0 && h3 > 320.0, "{w3}x{h3}");
+        // 4K at 100%: twice as many pixels, not a capped little window.
+        assert!(box_size(3840.0, 2160.0, 2).0 > 1.9 * w);
     }
 }
 
@@ -697,6 +707,13 @@ fn pop_from_orb(app: &AppHandle, win: &tauri::WebviewWindow, to: PhysicalPositio
     let _ = win.set_size(small);
     let _ = win.set_position(start);
     show_pinned(win)?;
+    glide(win, g, start, small, to, size, "popped out of the orb");
+    Ok(())
+}
+
+/// Move and resize `win` smoothly from one place to another (animation number `g`).
+fn glide(win: &tauri::WebviewWindow, g: u64, start: PhysicalPosition<i32>, small: tauri::PhysicalSize<u32>, to: PhysicalPosition<i32>, size: tauri::PhysicalSize<u32>, what: &'static str) {
+    let label = win.label().to_string();
     if let Ok(mut m) = ANIM_TARGET.lock() {
         m.get_or_insert_with(Default::default).insert(label.clone(), (to.x, to.y));
     }
@@ -720,11 +737,55 @@ fn pop_from_orb(app: &AppHandle, win: &tauri::WebviewWindow, to: PhysicalPositio
             std::thread::sleep(Duration::from_millis(250));
             let at = w.outer_position().map(|p| format!("{},{}", p.x, p.y)).unwrap_or_else(|_| "?".into());
             let got = w.outer_size().map(|s| format!("{}x{}", s.width, s.height)).unwrap_or_else(|_| "?".into());
-            testlog::note("window", &format!("{label} popped out of the orb (from {},{}): asked for {},{} {}x{}, it is at {at} {got}", start.x, start.y, to.x, to.y, size.width, size.height));
+            testlog::note("window", &format!("{label} {what} (from {},{}): asked for {},{} {}x{}, it is at {at} {got}", start.x, start.y, to.x, to.y, size.width, size.height));
         }
         let _ = w.set_min_size(Some(min_size_of(&label)));
     });
-    Ok(())
+}
+
+/// Where box `n` stands in a column of `rows`.
+fn slot(app: &AppHandle, n: i32, rows: u32) -> Option<PhysicalPosition<i32>> {
+    let m = orb_monitor(app)?;
+    let k = m.scale_factor();
+    let s = full_size(app, rows);
+    let x = m.position().x + m.size().width as i32 - s.width as i32 - (24.0 * k) as i32;
+    let y = m.position().y + (BOX_TOP * k) as i32 + (s.height as i32 + (BOX_GAP * k) as i32) * (n - 1);
+    Some(PhysicalPosition::new(x, y))
+}
+
+/// Which column layout (2 or 3 rows) this box is standing in, or None if Tommy moved or resized it.
+fn standing_in(app: &AppHandle, win: &tauri::WebviewWindow, n: i32) -> Option<u32> {
+    // Still gliding there: its target counts, not where it is right now.
+    let heading = ANIM_TARGET.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(win.label()).copied()));
+    let near = |a: i32, b: i32| (a - b).abs() <= 24;
+    for rows in [2u32, 3] {
+        let (Some(p), s) = (slot(app, n, rows), full_size(app, rows)) else { continue };
+        if let Some((x, y)) = heading {
+            if near(x, p.x) && near(y, p.y) { return Some(rows); }
+        } else if let (Ok(at), Ok(size)) = (win.outer_position(), win.outer_size()) {
+            if near(at.x, p.x) && near(at.y, p.y) && near(size.width as i32, s.width as i32) && near(size.height as i32, s.height as i32) {
+                return Some(rows);
+            }
+        }
+    }
+    None
+}
+
+/// Make the boxes already on screen fit a column of `rows`. One that Tommy moved or resized stays as he left it.
+fn relayout(app: &AppHandle, rows: u32) {
+    for (n, label) in [(1, "board"), (2, "board-2")] {
+        let Some(win) = app.get_webview_window(label) else { continue };
+        if !showing(&win) || standing_in(app, &win, n).map_or(true, |r| r == rows) { continue; }
+        let (Some(to), Ok(from), Ok(size)) = (slot(app, n, rows), win.outer_position(), win.outer_size()) else { continue };
+        let g = anim_start(label);
+        let _ = win.set_min_size(None::<tauri::Size>);
+        glide(&win, g, from, size, to, full_size(app, rows), "made room in the column");
+    }
+}
+
+/// Rows the column needs: three only while (or when) window 3 is open.
+fn rows_for(app: &AppHandle, opening: u8) -> u32 {
+    if opening >= 3 || app.get_webview_window("board-3").is_some_and(|w| showing(&w)) { 3 } else { 2 }
 }
 
 /// Shrink `win` back into the orb, then hide it (its size and place are kept for next time).
@@ -765,17 +826,12 @@ fn shrink_into_orb(app: &AppHandle, win: &tauri::WebviewWindow) {
 fn show_board(app: AppHandle) -> Result<(), String> {
     let board = app.get_webview_window("board").ok_or("board window missing")?;
     if !showing(&board) {
-        let size = full_size(&app, "board");
-        let to = match orb_monitor(&app) {
-            Some(m) => {
-                let scale = m.scale_factor();
-                let x = m.position().x + m.size().width as i32 - size.width as i32 - (24.0 * scale) as i32;
-                let y = m.position().y + (BOX_TOP * scale) as i32;
-                PhysicalPosition::new(x, y)
-            }
-            None => board.outer_position().unwrap_or(PhysicalPosition::new(0, 0)),
-        };
+        let rows = rows_for(&app, 1);
+        let size = full_size(&app, rows);
+        let to = slot(&app, 1, rows).unwrap_or_else(|| board.outer_position().unwrap_or(PhysicalPosition::new(0, 0)));
         pop_from_orb(&app, &board, to, size)?;
+    } else {
+        relayout(&app, rows_for(&app, 1));
     }
     Ok(())
 }
@@ -798,7 +854,7 @@ fn hide_board(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn set_bar_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
     let bar = app.get_webview_window("main").ok_or("main window missing")?;
-    bar.set_size(LogicalSize::new(width.clamp(80.0, 900.0), height.clamp(80.0, 900.0)))
+    bar.set_size(LogicalSize::new(width.clamp(80.0, 2000.0), height.clamp(80.0, 1900.0)))
         .map_err(|e| e.to_string())
 }
 
@@ -840,15 +896,17 @@ async fn open_board(app: AppHandle, n: u8) -> Result<String, String> {
         if !showing(&first) {
             show_board(app.clone())?;
         }
-        // The first window may still be growing out of the orb: place this one from where the
-        // first window is going, not where it is right now.
-        let first_to = first_target(&app, &first);
-        let s = full_size(&app, &label);
+        // Window 1 may still be growing out of the orb: place this one from where it's going, not
+        // where it is right now. If Tommy dragged window 1 away, this one follows it.
+        let rows = rows_for(&app, n);
+        let home = standing_in(&app, &first, 1).is_some();
+        relayout(&app, rows);
+        let first_to = if home { slot(&app, 1, rows) } else { first_target(&app, &first) };
+        let s = full_size(&app, rows);
         if let Some(p) = first_to {
             let k = first.scale_factor().unwrap_or(1.0);
-            let gap = (BOX_GAP * k) as i32;
             // One column on the right: window 2 under window 1, window 3 under window 2.
-            let step = full_size(&app, "board").height as i32 + gap;
+            let step = s.height as i32 + (BOX_GAP * k) as i32;
             let to = PhysicalPosition::new(p.x, p.y + step * (n as i32 - 1));
             pop_from_orb(&app, &win, to, s)?;
         } else {

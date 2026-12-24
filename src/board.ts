@@ -7,7 +7,8 @@ import { icons } from "lucide";
 import tex2svgUrl from "tex2svg-webworker/dist/tex2svg.js?url";
 import { BOARD_H, BOARD_W, type Color, type DrawCmd, type SimulationCmd, type Pt } from "./protocol";
 import { durationMs, partialPolyline, planBatch, polylineLength, roundRectPoints, shapePoints } from "./draw";
-import { layoutGraph } from "./layout";
+import { layoutGraph, NODE_ICON } from "./layout";
+import { applyUiScale, readableSize } from "./readable";
 import { samplePlot } from "./plot";
 import { hideBoard, inApp } from "./bridge";
 import { Scene3D } from "./scene3d";
@@ -29,7 +30,7 @@ const FONT = '"Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospac
 type Prim = (
   | { t: "stroke"; pts: Pt[]; c: Color; w: number; dash?: boolean; head?: boolean; css?: string }
   | { t: "fill"; path: Pt[]; c: Color; alpha: number }
-  | { t: "text"; x: number; y: number; s: string; c: Color; size: number; align?: CanvasTextAlign; bg?: boolean }
+  | { t: "text"; x: number; y: number; s: string; c: Color; size: number; align?: CanvasTextAlign; bg?: boolean; /** sized to fit its box: never enlarged */ fixed?: boolean; /** widest it may get */ max?: number }
   | { t: "image"; img: CanvasImageSource; x: number; y: number; w: number; h: number; fade?: boolean }
   | { t: "simulation"; cmd: SimulationCmd; activated: boolean }
   | { t: "three"; s3: Scene3D; area: [number, number, number, number] }
@@ -243,6 +244,8 @@ function placeScenes(): void {
   const dpr = window.devicePixelRatio || 1;
   for (const { s3, area } of scenes) {
     const [x, y, w, h] = area;
+    // A model that takes nearly the whole board gets the whole window, edge to edge.
+    if (w * h > BOARD_W * BOARD_H * 0.8) { s3.place(4, 4, canvas.width / dpr - 8, canvas.height / dpr - 8); continue; }
     s3.place((x * view.k + view.ox) / dpr, (y * view.k + view.oy) / dpr, (w * view.k) / dpr, (h * view.k) / dpr);
   }
 }
@@ -292,7 +295,7 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
       const outline = roundRectPoints(x, y, w, h, Math.min(12, h / 4));
       const prims: Prim[] = [{ t: "stroke", pts: outline, c: c.c, w: c.w, dash: c.dash }];
       if (c.fill) prims.push({ t: "fill", path: outline, c: c.c, alpha: 0.14 });
-      if (c.t) prims.push({ t: "text", x: x + w / 2, y: y + h / 2 + c.s * 0.35, s: c.t, c: "white", size: Math.min(c.s, (w - 14) / Math.max(1, c.t.length * 0.6)), align: "center" });
+      if (c.t) prims.push({ t: "text", x: x + w / 2, y: y + h / 2 + c.s * 0.35, s: c.t, c: "white", size: Math.min(c.s, (w - 14) / Math.max(1, c.t.length * 0.6)), align: "center", max: w - 14 });
       return prims;
     }
     case "rect":
@@ -339,15 +342,20 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
         const outline = roundRectPoints(n.x, n.y, n.w, n.h, Math.min(14, n.h / 3));
         prims.push({ t: "stroke", pts: outline, c: n.c, w: 2.5 });
         prims.push({ t: "fill", path: outline, c: n.c, alpha: 0.12 });
-        const iconSize = n.icon ? Math.min(n.h * 0.6, 34) : 0;
-        if (n.icon) prims.push(...iconPrims(n.icon, n.x + 12 + iconSize / 2, n.y + n.h / 2, iconSize, n.c));
-        const room = n.w - (n.icon ? iconSize + 24 : 16);
-        const size = Math.min(n.font, room / Math.max(1, n.t.length * 0.6));
-        prims.push({ t: "text", x: n.x + (n.icon ? iconSize + 18 : 0) + (n.icon ? room / 2 : n.w / 2), y: n.y + n.h / 2 + size * 0.35, s: n.t, c: "white", size, align: "center" });
+        const kf = n.font / 20;
+        const iconSize = n.icon ? NODE_ICON * kf : 0;
+        const textH = n.lines.length * n.font * 1.2;
+        const top = !!n.icon && n.iconTop;
+        const blockY = n.y + (n.h - textH - (top ? iconSize + 8 * kf : 0)) / 2;
+        if (n.icon) prims.push(...(top
+          ? iconPrims(n.icon, n.x + n.w / 2, blockY + iconSize / 2, iconSize, n.c)
+          : iconPrims(n.icon, n.x + 12 * kf + iconSize / 2, n.y + n.h / 2, iconSize, n.c)));
+        const cx = n.icon && !top ? n.x + (n.w + iconSize + 12 * kf) / 2 : n.x + n.w / 2;
+        n.lines.forEach((l, i) => prims.push({ t: "text", x: cx, y: blockY + (top ? iconSize + 8 * kf : 0) + n.font * (i * 1.2 + 0.95), s: l, c: "white", size: n.font, align: "center", fixed: true }));
       }
       for (const e of L.edges) {
         if (e.pts.length >= 2) prims.push({ t: "stroke", pts: e.pts, c: "amber", w: 2, head: true });
-        if (e.t) prims.push({ t: "text", x: e.lx, y: e.ly + 5, s: e.t, c: "amber", size: 15, align: "center", bg: true });
+        if (e.t) prims.push({ t: "text", x: e.lx, y: e.ly + e.font * 0.35, s: e.t, c: "amber", size: e.font, align: "center", bg: true, fixed: true });
       }
       return withParts(prims, parts);
     }
@@ -363,13 +371,13 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
         if (Math.abs(v) < 1e-9) continue;
         const x = P.toX(v);
         prims.push({ t: "stroke", pts: [[x, y0 - 4], [x, y0 + 4]], c: "dim", w: 1.5 });
-        prims.push({ t: "text", x, y: y0 + 20, s: fmt(v), c: "dim", size: 13, align: "center" });
+        prims.push({ t: "text", x, y: y0 + 20, s: fmt(v), c: "dim", size: 16, align: "center" });
       }
       for (const v of niceTicks(c.y[0], c.y[1])) {
         if (Math.abs(v) < 1e-9) continue;
         const y = P.toY(v);
         prims.push({ t: "stroke", pts: [[x0 - 4, y], [x0 + 4, y]], c: "dim", w: 1.5 });
-        prims.push({ t: "text", x: x0 - 8, y: y + 4, s: fmt(v), c: "dim", size: 13, align: "right" });
+        prims.push({ t: "text", x: x0 - 8, y: y + 4, s: fmt(v), c: "dim", size: 16, align: "right" });
       }
       if (c.xl) prims.push({ t: "text", x: ax + aw, y: y0 - 10, s: c.xl, c: "dim", size: 16, align: "right" });
       if (c.yl) prims.push({ t: "text", x: x0 + 10, y: ay + 14, s: c.yl, c: "dim", size: 16 });
@@ -400,8 +408,8 @@ async function compile(c: DrawCmd): Promise<Prim[]> {
         const outline: Pt[] = [[x, ay + ah - 24], [x, y], [x + bw, y], [x + bw, ay + ah - 24]];
         prims.push({ t: "stroke", pts: outline, c: c.c, w: 2.5 });
         prims.push({ t: "fill", path: [...outline, outline[0]], c: c.c, alpha: 0.35 });
-        prims.push({ t: "text", x: x + bw / 2, y: y - 8, s: `${fmt(v)}${c.unit ? ` ${c.unit}` : ""}`, c: "white", size: 15, align: "center" });
-        prims.push({ t: "text", x: x + bw / 2, y: ay + ah - 4, s: label, c: "dim", size: 15, align: "center" });
+        prims.push({ t: "text", x: x + bw / 2, y: y - 8, s: `${fmt(v)}${c.unit ? ` ${c.unit}` : ""}`, c: "white", size: 17, align: "center", max: gap - 6 });
+        prims.push({ t: "text", x: x + bw / 2, y: ay + ah + 2, s: label, c: "white", size: 17, align: "center", max: gap - 6 });
       });
       return withParts(prims, parts);
     }
@@ -424,8 +432,10 @@ let loading = false;
 let generation = 0;
 let raf = 0;
 let view = { k: 1, ox: 0, oy: 0 };
+let ui = 1;
 
 function fit(): void {
+  ui = applyUiScale();
   const r = stage.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
   canvas.width = Math.round(r.width * dpr);
@@ -448,6 +458,13 @@ function head(from: Pt, to: Pt, c: Color, w: number): void {
   ctx.lineTo(to[0] - s * Math.cos(a + 0.42), to[1] - s * Math.sin(a + 0.42));
   ctx.closePath();
   ctx.fill();
+}
+
+/** Text is never drawn too small to read, whatever size the model asked for (see readable.ts). */
+function textSize(p: Extract<Prim, { t: "text" }>): number {
+  if (p.fixed) return p.size;
+  const room = p.max ?? (p.align === "center" ? 2 * Math.min(p.x, BOARD_W - p.x) : p.align === "right" ? p.x : BOARD_W - p.x) - 8;
+  return readableSize(p.size, view.k / (window.devicePixelRatio || 1), ui, textW(p.s, p.size), room);
 }
 
 /** Draw one primitive up to fraction f; returns where the pen is. */
@@ -481,14 +498,15 @@ function drawPrim(p: Prim, f: number): Pt | null {
     return null;
   }
   if (p.t === "text") {
+    const size = textSize(p);
     const shown = p.s.slice(0, Math.ceil(p.s.length * Math.min(1, f)));
-    ctx.font = `${p.size}px ${FONT}`;
+    ctx.font = `${size}px ${FONT}`;
     ctx.textAlign = p.align ?? "left";
     const w = ctx.measureText(p.s).width;
     if (p.bg) {
       ctx.fillStyle = "rgba(12,7,3,0.92)";
       const left = p.align === "center" ? p.x - w / 2 : p.align === "right" ? p.x - w : p.x;
-      ctx.fillRect(left - 4, p.y - p.size * 0.85, w + 8, p.size * 1.15);
+      ctx.fillRect(left - 4, p.y - size * 0.85, w + 8, size * 1.15);
     }
     ctx.fillStyle = INK[p.c];
     // Centred text is typed from its final left edge, so it doesn't jump around.
@@ -497,11 +515,11 @@ function drawPrim(p: Prim, f: number): Pt | null {
       ctx.textAlign = "left";
       ctx.fillText(shown, left, p.y);
       ctx.textAlign = "start";
-      return [left + ctx.measureText(shown).width, p.y - p.size * 0.35];
+      return [left + ctx.measureText(shown).width, p.y - size * 0.35];
     }
     ctx.fillText(shown, p.x, p.y);
     ctx.textAlign = "start";
-    return [p.x + ctx.measureText(shown).width, p.y - p.size * 0.35];
+    return [p.x + ctx.measureText(shown).width, p.y - size * 0.35];
   }
   if (p.t === "simulation") {
     // Create/update only when this command actually plays, not during asynchronous compilation.
@@ -660,7 +678,6 @@ export function play(cmds: DrawCmd[], ms: number): void {
 const titleEl = $("title");
 const statusEl = $("status");
 const dot = $("dot");
-const deeper = $<HTMLButtonElement>("deeper");
 const stats = $<HTMLButtonElement>("visual-stats"), details = $("visual-details");
 let answerAudit = "", renderSkips = 0;
 let failedPrims = new WeakSet<Prim>();
@@ -697,7 +714,6 @@ export function resetBoard(title = "…"): void {
   if (raf) cancelAnimationFrame(raf);
   raf = 0;
   titleEl.textContent = title;
-  deeper.hidden = true;
   setStatus("");
   render(performance.now());
 }
@@ -724,9 +740,9 @@ function boundsOf(prims: Prim[]): Rect | null {
     if (p.t === "stroke") for (const q of p.pts) add(q[0], q[1]);
     else if (p.t === "fill") for (const q of p.path) add(q[0], q[1]);
     else if (p.t === "text") {
-      const w = textW(p.s, p.size);
+      const size = textSize(p), w = textW(p.s, size);
       const left = p.align === "center" ? p.x - w / 2 : p.align === "right" ? p.x - w : p.x;
-      add(left, p.y - p.size); add(left + w, p.y + p.size * 0.3);
+      add(left, p.y - size); add(left + w, p.y + size * 0.3);
     } else if (p.t === "image") { add(p.x, p.y); add(p.x + p.w, p.y + p.h); }
     else if (p.t === "three") { add(p.area[0], p.area[1]); add(p.area[0] + p.area[2], p.area[1] + p.area[3]); }
     else if (p.t === "simulation") { const a = p.cmd.area; add(a[0], a[1]); add(a[0] + a[2], a[1] + a[3]); }
@@ -938,7 +954,6 @@ async function snapshot(tag: string): Promise<void> {
 // Native app event wiring. A normal browser has no Tauri bridge.
 if (inApp()) {
   const me = getCurrentWebviewWindow();
-  deeper.addEventListener("click", () => void emit("ars:deeper"));
   $("close").addEventListener("click", () => {
     tlog("board", "closed with its ✕");
     void emit("ars:board-closed", me.label);
@@ -958,11 +973,6 @@ if (inApp()) {
     me.listen<string>("board:diagnostics", (e) => receiveAudit(e.payload)),
     me.listen<{ id: string; part?: boolean }>("board:point", (e) => { if (!pointAt(e.payload.id) && !e.payload.part) glow(); }),
     me.listen("board:glow", () => glow()),
-    me.listen<{ available: boolean; running: boolean }>("board:deep", (e) => {
-      deeper.hidden = !e.payload.available && !e.payload.running;
-      deeper.disabled = e.payload.running;
-      deeper.textContent = e.payload.running ? "✦ Thinking deeper…" : "✦ Go deeper";
-    }),
     me.listen("ars:ping", () => void emit("ars:board-ready", me.label)),
     me.listen<{ tag: string }>("board:snapshot", (e) => void snapshot(e.payload.tag)),
     me.listen<QuizShow>("board:quiz", (e) => showQuiz(e.payload)),

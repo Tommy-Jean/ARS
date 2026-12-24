@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { boardContext, buildRequest, DEEP_MODEL, FAST_MODEL, DEEPER_PROMPT, REMINDER, systemText } from "../src/prompt";
 
-const settings = { fastModel: FAST_MODEL, deepModel: DEEP_MODEL, rate: 1, mode: "teach" as const, voice: "bm_george", wake: true, persona: "Call the user Tommy. Be brief." };
+const settings = { fastModel: FAST_MODEL, deepModel: DEEP_MODEL, rate: 1, voice: "bm_george", wake: true, persona: "Call the user Tommy. Be brief." };
 
 describe("provider-neutral request", () => {
   it("defaults to Haiku for answers and Sonnet for going deeper", () => {
@@ -27,7 +27,6 @@ describe("provider-neutral request", () => {
     }
     // No folder instructions unless folders are shared.
     expect(t).not.toContain("SHARED FOLDERS");
-    expect(systemText(buildRequest({ question: "q", history: [], settings: { ...settings, mode: "ideas" }, deep: false }))).not.toEqual(t);
   });
 
   it("stays short, because every word is read before the first word is spoken", () => {

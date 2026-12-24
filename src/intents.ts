@@ -35,6 +35,18 @@ export function intentOf(raw: string): Intent {
   return "ask";
 }
 
+/**
+ * "Can you put more detail", "go deeper", "correct the 3D model": he wants the thought-through version, so
+ * the stronger model answers. This replaced the Go deeper button (Tommy, 2026-12-23: its answer was what
+ * he had hoped to get by asking for more detail).
+ */
+const DEPTH = /\b((go|going|dig|think|look) (a (bit|little) )?(deeper|harder)|(more|extra|greater|better) (in[- ]?depth )?(3d )?(detail(s|ed)?|depth|realistic|accurate|precise)|in[- ]?depth|in (more |greater |full )?detail|(?<!\b(?:i|to|we) )(correct|fix|improve|redo|rebuild) (it|that|this|the (3d )?(model|drawing|diagram))|(that|it|this|the (3d )?(model|drawing|diagram))('s| is| looks) (all )?(wrong|not right|incorrect|inaccurate|not accurate))\b/;
+const NOT_DEPTH = /\b(less|no|without|skip the|not so much) (more |extra )?(detail|depth)/;
+export function wantsDepth(raw: string): boolean {
+  const t = raw.toLowerCase().replace(/[’]/g, "'").replace(/\s+/g, " ");
+  return DEPTH.test(t) && !NOT_DEPTH.test(t);
+}
+
 const STOPWORDS = new Set("the a an and or of to in on at is it its this that what why how so is are was be you your i me my we do does can for with as by from".split(" "));
 
 /**

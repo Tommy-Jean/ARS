@@ -241,6 +241,9 @@ function anchorOf(obj:THREE.Object3D):THREE.Vector3|null{
 type Callout = { text: string; key: string; color: Color; anchor: THREE.Object3D; at: THREE.Vector3; el: HTMLDivElement; w: number; x: number; y: number; ax: number; ay: number; shown: boolean; hot: number };
 const slug = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, "");
 
+/** --u, set by readable.ts: labels grow with the screen. */
+const pageScale=()=>Number(document.documentElement.style.getPropertyValue("--u"))||1;
+
 export class Scene3D {
   readonly el: HTMLDivElement;
   private renderer: THREE.WebGLRenderer;
@@ -351,7 +354,15 @@ export class Scene3D {
       if(this.revealed&&!this.paused)this.elapsed+=dt*this.rate;
       if(this.motions.length||this.flows.length)this.animateParts();
       if (document.hidden) return; // a hidden window draws nothing
-      this.controls.update();
+      // Redraw at most 30 times a second, and only when something changed. A finished, still model used
+      // to be redrawn at the screen's full rate forever (Tommy's laptop fan, 2026-12-23).
+      if (now - this.drawnAt < 31) return;
+      const camera = this.controls.update();
+      const moving = !this.revealed || (!this.paused && (this.motions.length > 0 || this.flows.length > 0));
+      const glowing = this.callouts.some((c) => now - c.hot < 2800);
+      if (!camera && !moving && !glowing && !this.dirty && this.drawnAt) return;
+      this.drawnAt = now;
+      this.dirty = false;
       this.renderer.render(this.scene, this.camera);
       this.updateCallouts(now);
     };
@@ -359,6 +370,10 @@ export class Scene3D {
   }
 
   private box = new THREE.Box3();
+  private drawnAt = 0;
+  private u = 1;
+  /** Something changed outside the animation (size, restart, speed): draw once more. */
+  private dirty = true;
 
   private addCallout(text:string,c:Color,anchor:THREE.Object3D,at:THREE.Vector3){
     if(this.callouts.length>=24)return;
@@ -381,7 +396,7 @@ export class Scene3D {
   /** Put the names in two columns just outside the model (left and right), never on top of each other. */
   private updateCallouts(now:number){
     if(!this.callouts.length)return;
-    const w=this.viewW,h=this.viewH;
+    const w=this.viewW,h=this.viewH,u=this.u;
     const toScreen=(v:THREE.Vector3)=>{const p=v.clone().project(this.camera);return {x:(p.x+1)*w/2,y:(1-p.y)*h/2,front:p.z<1};};
     // The model's outline on screen.
     let x0=Infinity,x1=-Infinity;
@@ -397,11 +412,11 @@ export class Scene3D {
       c.shown=vis&&p.front;
       if(!c.shown){c.el.style.display="none";continue;}
       c.el.style.display="";
-      if(!c.w)c.w=c.el.offsetWidth||c.text.length*7+14;
+      if(!c.w)c.w=c.el.offsetWidth||c.text.length*8.4*u+16;
       c.ax=p.x;c.ay=p.y;
       (p.x<mid?sides.left:sides.right).push(c);
     }
-    const rowH=20,pad=6;
+    const rowH=24*u,pad=6;
     const lay=(list:Callout[],left:boolean)=>{
       list.sort((a,b)=>a.ay-b.ay);
       let y=pad;
@@ -436,13 +451,13 @@ export class Scene3D {
     if(gl.width&&gl.height)ctx.drawImage(gl,x,y,w,h*(this.view.clientHeight/Math.max(1,this.el.clientHeight)));
     const k=w/Math.max(1,this.viewW);
     ctx.save();ctx.translate(x,y);ctx.scale(k,k);
-    ctx.font='12px "Cascadia Mono", Consolas, monospace';ctx.textBaseline="middle";
+    const u=this.u;ctx.font=`${14*u}px "Cascadia Mono", Consolas, monospace`;ctx.textBaseline="middle";
     for(const c of this.callouts){
       if(!c.shown)continue;
       const ink=`#${HEX[c.color].toString(16).padStart(6,"0")}`;
-      ctx.strokeStyle=ink;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(c.ax<c.x?c.x:c.x+c.w,c.y+10);ctx.lineTo(c.ax,c.ay);ctx.stroke();
-      ctx.fillStyle="rgba(12,7,3,0.85)";ctx.fillRect(c.x,c.y,c.w,20);
-      ctx.fillStyle=ink;ctx.fillText(c.text,c.x+7,c.y+10.5);
+      ctx.strokeStyle=ink;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(c.ax<c.x?c.x:c.x+c.w,c.y+12*u);ctx.lineTo(c.ax,c.ay);ctx.stroke();
+      ctx.fillStyle="rgba(12,7,3,0.85)";ctx.fillRect(c.x,c.y,c.w,24*u);
+      ctx.fillStyle=ink;ctx.fillText(c.text,c.x+7,c.y+12.5*u);
     }
     ctx.restore();
   }
@@ -471,7 +486,7 @@ export class Scene3D {
   private addPlaybackControls(){
     const footer=document.createElement("div");footer.className="scene-motion-controls";
     const play=document.createElement("button");play.type="button";play.textContent="Pause";play.onclick=()=>{this.paused=!this.paused;play.textContent=this.paused?"Play":"Pause";};
-    const reset=document.createElement("button");reset.type="button";reset.textContent="Restart";reset.onclick=()=>{this.elapsed=0;this.animateParts();};
+    const reset=document.createElement("button");reset.type="button";reset.textContent="Restart";reset.onclick=()=>{this.dirty=true;this.elapsed=0;this.animateParts();};
     const label=document.createElement("label");label.textContent="Speed ";
     const speed=document.createElement("select");speed.setAttribute("aria-label","Animation speed");
     for(const n of [.25,.5,1,1.5,2]){const opt=document.createElement("option");opt.value=String(n);opt.textContent=n+"×";opt.selected=n===1;speed.append(opt);}
@@ -487,12 +502,17 @@ export class Scene3D {
     this.renderer.setSize(ww,hh,false);
     this.viewW=ww;this.viewH=hh;
     this.lines.setAttribute("viewBox",`0 0 ${ww} ${hh}`);
+    this.dirty=true;
+    // Names a little smaller in a short window, so they don't cover the model.
+    const u=pageScale()*(hh<290?.86:1);
+    if(u!==this.u){this.u=u;this.el.style.setProperty("--u",String(u));for(const c of this.callouts)c.w=0;}
     this.camera.aspect = ww / hh;
     this.camera.updateProjectionMatrix();
   }
 
   /** Show objects in order as f goes 0 -> 1; each one grows in. */
   reveal(f: number): void {
+    this.dirty = true;
     this.revealed=f>=1;
     const n = this.items.length;
     const pos = f * n;
